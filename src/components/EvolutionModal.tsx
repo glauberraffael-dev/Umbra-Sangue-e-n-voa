@@ -179,7 +179,7 @@ export function EvolutionModal({
   onClose,
 }: EvolutionModalProps) {
   const [activeTab, setActiveTab] = useState<'skills' | 'dossier' | 'huntlog' | 'memories'>('skills');
-  const [dossierFilter, setDossierFilter] = useState<'all' | 'noble' | 'guard' | 'cultist'>('all');
+  const [dossierFilter, setDossierFilter] = useState<'all' | 'noble' | 'guard' | 'cultist' | 'informant'>('all');
   const [listeningPowerId, setListeningPowerId] = useState<ActivePowerId | null>(null);
 
   useEffect(() => {
@@ -212,6 +212,7 @@ export function EvolutionModal({
   const nobleCount = NPC_DOSSIER_PROFILES.filter((p) => p.archetype === 'noble').length;
   const guardCount = NPC_DOSSIER_PROFILES.filter((p) => p.archetype === 'guard').length;
   const cultistCount = NPC_DOSSIER_PROFILES.filter((p) => p.archetype === 'cultist').length;
+  const informantCount = NPC_DOSSIER_PROFILES.filter((p) => p.archetype === 'informant').length;
   const filteredProfiles = NPC_DOSSIER_PROFILES.filter(
     (p) => dossierFilter === 'all' || p.archetype === dossierFilter,
   );
@@ -775,7 +776,7 @@ export function EvolutionModal({
             {/* Filter & Discovery Progress Strip */}
             <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
               <div className="flex flex-wrap items-center gap-2">
-                {(['all', 'noble', 'guard', 'cultist'] as const).map((filter) => (
+                {(['all', 'noble', 'guard', 'cultist', 'informant'] as const).map((filter) => (
                   <button
                     key={filter}
                     onClick={() => setDossierFilter(filter)}
@@ -791,7 +792,9 @@ export function EvolutionModal({
                       ? `Nobres (${nobleCount})`
                       : filter === 'guard'
                       ? `Guardas & Caçadores (${guardCount})`
-                      : `Ocultistas & Boticários (${cultistCount})`}
+                      : filter === 'cultist'
+                      ? `Ocultistas & Boticários (${cultistCount})`
+                      : `Informantes (${informantCount})`}
                   </button>
                 ))}
               </div>
@@ -809,6 +812,7 @@ export function EvolutionModal({
                 const unlockedWeaknesses = new Set(discoveredWeaknesses[profile.name] ?? []);
                 const isNoble = profile.archetype === 'noble';
                 const isCultist = profile.archetype === 'cultist';
+                const isInformant = profile.archetype === 'informant';
 
                 return (
                   <div
@@ -819,6 +823,8 @@ export function EvolutionModal({
                           ? 'bg-[#130b12] border-[#7f1d1d]'
                           : isCultist
                           ? 'bg-[#110c1c] border-[#6d28d9]'
+                          : isInformant
+                          ? 'bg-[#091620] border-[#0284c7]'
                           : 'bg-[#0c111e] border-[#4f5ca3]'
                         : 'bg-[#080a11] border-[#1f2436] opacity-75'
                     }`}
@@ -831,6 +837,8 @@ export function EvolutionModal({
                               ? 'border-[#991b1b] text-[#fca5a5] bg-[#2a0c12]'
                               : isCultist
                               ? 'border-[#7c3aed] text-[#ddd6fe] bg-[#1e1038]'
+                              : isInformant
+                              ? 'border-[#0ea5e9] text-[#bae6fd] bg-[#0b2333]'
                               : 'border-[#92400e] text-[#fcd34d] bg-[#24160b]'
                           }`}
                         >
@@ -840,6 +848,8 @@ export function EvolutionModal({
                             ? profile.name === 'Boticário'
                               ? 'Boticário Alquimista'
                               : 'Ocultista'
+                            : isInformant
+                            ? 'Informante das Ruas'
                             : profile.name.includes('Caçador de Vampiros')
                             ? 'Ordem Escarlate'
                             : 'Guarda da Vigília'}
@@ -971,7 +981,7 @@ export function EvolutionModal({
                   Nenhum alvo importante foi derrotado nesta caçada ainda.
                 </p>
                 <p className="text-xs text-[#7c85a2] mt-1.5">
-                  Drene ou abata Nobres, Guardas, Caçadores, Ocultistas, Boticários ou Guarda-Costas para registrar seus históricos completos aqui.
+                  Drene, interrogue ou abata Nobres, Informantes, Guardas, Caçadores, Ocultistas ou Boticários para registrar seus históricos completos aqui.
                 </p>
               </div>
             ) : (

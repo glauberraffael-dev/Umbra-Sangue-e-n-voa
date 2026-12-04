@@ -167,7 +167,7 @@ export const ACTIVE_POWER_LIST: ActivePowerMeta[] = [
     bloodCostValue: 2,
     iconKey: 'eye',
     cooldownSec: 0,
-    description: 'Revela o pulso vital através de paredes e projeta cones de visão no chão.',
+    description: 'Ativa a Visão de Sangue através das paredes, revelando o fluxo e a pureza sanguínea de cada vítima para caça seletiva.',
   },
   {
     id: 'astralScout',
@@ -1080,7 +1080,15 @@ export function isSkillNodeAvailable(node: SkillNodeDef, unlocked: Set<string>):
   return node.prereqGroups.some((group) => group.every((reqId) => unlocked.has(reqId)));
 }
 
-export type NpcArchetype = 'citizen' | 'beggar' | 'cultist' | 'noble' | 'guard' | 'bodyguard' | 'hunter';
+export type NpcArchetype =
+  | 'citizen'
+  | 'beggar'
+  | 'cultist'
+  | 'noble'
+  | 'guard'
+  | 'bodyguard'
+  | 'hunter'
+  | 'informant';
 export type NpcStatusTier =
   | 'mendigo'
   | 'plebeu'
@@ -1090,7 +1098,86 @@ export type NpcStatusTier =
   | 'escolta'
   | 'cacador'
   | 'nobre'
-  | 'patriarca';
+  | 'patriarca'
+  | 'informante';
+
+export type BloodTypeId =
+  | 'nobre'
+  | 'oculto'
+  | 'marcial'
+  | 'informante'
+  | 'comum'
+  | 'impuro';
+
+export type BloodPurityTier = 'Sublime' | 'Puro' | 'Vigoroso' | 'Comum' | 'Turvo';
+
+export interface BloodTypeMeta {
+  id: BloodTypeId;
+  label: string;
+  veinColorHex: number;
+  cssColor: string;
+  selectiveBonus: string;
+}
+
+export const BLOOD_TYPE_META: Record<BloodTypeId, BloodTypeMeta> = {
+  nobre: {
+    id: 'nobre',
+    label: 'Sangue Aristocrático',
+    veinColorHex: 0xff1e56,
+    cssColor: '#fb7185',
+    selectiveBonus: '+Essência Alta & Memória',
+  },
+  oculto: {
+    id: 'oculto',
+    label: 'Sangue Arcano',
+    veinColorHex: 0xb855ff,
+    cssColor: '#c084fc',
+    selectiveBonus: 'Regen. de Poder (18s)',
+  },
+  marcial: {
+    id: 'marcial',
+    label: 'Sangue Marcial',
+    veinColorHex: 0xf59e0b,
+    cssColor: '#fbbf24',
+    selectiveBonus: 'Frenesi Marcial & +Vitalidade',
+  },
+  informante: {
+    id: 'informante',
+    label: 'Sangue Lúcido',
+    veinColorHex: 0x38bdf8,
+    cssColor: '#38bdf8',
+    selectiveBonus: '-15% Infâmia & Rede Tática',
+  },
+  comum: {
+    id: 'comum',
+    label: 'Sangue Comum',
+    veinColorHex: 0xdc2626,
+    cssColor: '#f87171',
+    selectiveBonus: 'Sustento Discreto',
+  },
+  impuro: {
+    id: 'impuro',
+    label: 'Sangue Turvo',
+    veinColorHex: 0x7c4a38,
+    cssColor: '#a88473',
+    selectiveBonus: 'Baixo Rendimento · Impuro',
+  },
+};
+
+export interface CrimsonScanTarget {
+  name: string;
+  bloodType: BloodTypeId;
+  bloodTypeLabel: string;
+  bloodPurity: number;
+  purityTier: BloodPurityTier;
+  cssColor: string;
+  distance: number;
+  isBehindWall: boolean;
+  isMainTarget: boolean;
+  isUnwary: boolean;
+  stateLabel: string;
+  selectiveTip: string;
+}
 export type NpcAlertState =
   | 'patrol'
   | 'resting'
@@ -1103,7 +1190,14 @@ export type NpcAlertState =
   | 'possessed'
   | 'drained';
 
-export type DistrictId = 'cathedral' | 'alleys' | 'avenue' | 'cemetery';
+export type DistrictId =
+  | 'cathedral'
+  | 'alleys'
+  | 'avenue'
+  | 'cemetery'
+  | 'noble_quarter'
+  | 'industrial_ruins'
+  | 'plague_ward';
 
 export interface DistrictMeta {
   id: DistrictId;
@@ -1119,28 +1213,49 @@ export const DISTRICT_META: Record<DistrictId, DistrictMeta> = {
     name: 'Adro da Catedral Norte',
     bodyguardThreshold: 40,
     decayMult: 0.9,
-    reactionNote: 'Praça sagrada de pedra gótica; cultistas e sentinelas intensificam rondas acima de 40% de Infâmia.',
+    reactionNote: 'Praça sagrada e ruínas da abadia ao norte; cultistas e sentinelas intensificam rondas acima de 40% de Infâmia.',
   },
   alleys: {
     id: 'alleys',
-    name: 'Becos e Vielas Estreitas',
-    bodyguardThreshold: 55,
-    decayMult: 1.25,
-    reactionNote: 'Passagens estreitas com vapor de bueiros e escaladas para telhados; Infâmia dissipa mais depressa.',
+    name: 'Cortiços e Becos Pobres',
+    bodyguardThreshold: 60,
+    decayMult: 1.3,
+    reactionNote: 'Distrito pobre repleto de mendigos, cortiços e passagens de vapor; vigilância armada reduzida e Infâmia dissipa depressa.',
   },
   avenue: {
     id: 'avenue',
     name: 'Avenida Vitoriana',
     bodyguardThreshold: 45,
     decayMult: 0.85,
-    reactionNote: 'Boulevard amplo com carruagens e vitrines; Caçadores de Vampiros patrulham quando a Infâmia sobe.',
+    reactionNote: 'Boulevard comercial com carruagens e vitrines iluminadas; Caçadores patrulham quando a Infâmia sobe.',
   },
   cemetery: {
     id: 'cemetery',
     name: 'Cemitério e Mansão',
     bodyguardThreshold: 35,
     decayMult: 0.95,
-    reactionNote: 'Mausoléus, cripta segura e jardins aristocráticos; nobres isolados contratam escoltas aos 35% de Infâmia.',
+    reactionNote: 'Mausoléus seguros para respiro e jardins da Mansão Thorne; nobres contratam escoltas aos 35% de Infâmia.',
+  },
+  noble_quarter: {
+    id: 'noble_quarter',
+    name: 'Bairro Nobre de Highgate',
+    bodyguardThreshold: 28,
+    decayMult: 0.72,
+    reactionNote: 'Distrito aristocrático sob vigilância pesada; rondas sobrepostas, Caçadores e Guarda-Costas reagem rápido.',
+  },
+  industrial_ruins: {
+    id: 'industrial_ruins',
+    name: 'Distrito Fabril Abandonado',
+    bodyguardThreshold: 70,
+    decayMult: 1.4,
+    reactionNote: 'Antigo curtume e galpões em ruínas com lampiões quebrados e pouca população noturna; refúgio silencioso.',
+  },
+  plague_ward: {
+    id: 'plague_ward',
+    name: 'Ala da Peste e Sanatório',
+    bodyguardThreshold: 65,
+    decayMult: 1.35,
+    reactionNote: 'Periferia pobre e sanatório abandonado com população esparsa, mendigos e fanáticos errantes na névoa.',
   },
 };
 
@@ -1206,6 +1321,16 @@ export const IMPORTANT_NPC_LORE: ImportantNpcLore[] = [
       'Autor das sentenças sumárias contra suspeitos de vampirismo; circula entre a Avenida Vitoriana e os salões aristocráticos.',
     uniqueBehavior:
       'Detecta vultos mesmo sob exposição moderada em noites claras, mas perde quase toda a eficácia visual sob Neblina Densa.',
+  },
+  {
+    name: 'Lady Isolde',
+    archetype: 'noble',
+    title: 'Herdeira de Highgate',
+    districtHint: 'Bairro Nobre de Highgate',
+    history:
+      'Aristocrata influente que patrocina as patrulhas dobradas de Highgate; raramente sai das praças iluminadas sem escolta próxima.',
+    uniqueBehavior:
+      'Permanecerá sob os lampiões da alameda nobre, mas distrai-se admirando o relógio de bolso e cede alta Essência se emboscada na ala incendiada.',
   },
   {
     name: 'Caçador de Vampiros',
@@ -1287,6 +1412,26 @@ export const IMPORTANT_NPC_LORE: ImportantNpcLore[] = [
     uniqueBehavior:
       'Ilumina vielas escuras com sua lanterna portátil, mas seu sangue alquímico ativa um bônus intenso de regeneração de poder ao ser drenado.',
   },
+  {
+    name: 'Espião da Taberna',
+    archetype: 'informant',
+    title: 'Olheiro das Vielas',
+    districtHint: 'Becos & Cruzamentos Centrais',
+    history:
+      'Agente pago à moeda de prata pelos magistrados para escutar rumores entre becos e tavernas fechadas.',
+    uniqueBehavior:
+      'Ao avistar você, sopra o apito e corre para denunciar aos guardas; se interrogado [G] nas sombras, entrega rotas nobres e reduz a Infâmia local.',
+  },
+  {
+    name: 'Corvo da Vigília',
+    archetype: 'informant',
+    title: 'Delator Noturno',
+    districtHint: 'Avenida Vitoriana & Adro da Catedral',
+    history:
+      'Ex-mensageiro que anota rostos suspeitos sob a luz dos lampiões em um caderno encadernado a couro.',
+    uniqueBehavior:
+      'Dispara alertas aos guardas ou sinos se flagrar crimes; interceptá-lo com Interrogatório [G] revela fraquezas de alvos e apaga rastros no distrito.',
+  },
 ];
 
 export interface MemoryFragment {
@@ -1361,17 +1506,53 @@ export const MEMORY_FRAGMENTS: MemoryFragment[] = [
     title: 'Eco das Carruagens Noturnas',
     category: 'protagonista',
     locationHint: 'Avenida Vitoriana — Carruagem do Portão Sul',
-    body: 'As rodas calaram quando o toque de recolher foi decretado nas vitrines da avenida. Se a alvorada vier antes que eu domine estes quatro setores, serei apenas poeira levada pelo vento entre os postes de ferro.',
+    body: 'As rodas calaram quando o toque de recolher foi decretado nas vitrines da avenida. Se a alvorada vier antes que eu domine estes setores, serei apenas poeira levada pelo vento entre os postes de ferro.',
+  },
+  {
+    id: 'mem-9',
+    numberLabel: 'IX',
+    title: 'As Cinzas da Abadia Velha',
+    category: 'cidade',
+    locationHint: 'Adro da Catedral Norte — Abadia em Ruínas',
+    body: 'Antes da Catedral Nova, os monges de Ravencroft guardavam relíquias num claustro ao norte. Quando as chamas consumiram o teto de madeira, nem a Ordem ousou reconstruir sobre as pedras enegrecidas.',
+  },
+  {
+    id: 'mem-10',
+    numberLabel: 'X',
+    title: 'Registro do Curtume Lacrado',
+    category: 'cidade',
+    locationHint: 'Distrito Fabril Abandonado — Galpão Desabado',
+    body: 'Os operários abandonaram as caldeiras da ala oeste na mesma semana em que os lampiões deixaram de ser acesos. Apenas mendigos e boticários clandestinos ainda cruzam o vapor frio das ferragens.',
+  },
+  {
+    id: 'mem-11',
+    numberLabel: 'XI',
+    title: 'Lista Dourada de Highgate',
+    category: 'protagonista',
+    locationHint: 'Bairro Nobre de Highgate — Terraço da Alameda',
+    body: 'As mesmas famílias que trancaram os portões de ferro para a pobreza pagam o dobro à Vigília para patrulhar suas sacadas. Entre sedas e carruagens, o sangue aristocrático pulsa mais forte e desprevenido.',
+  },
+  {
+    id: 'mem-12',
+    numberLabel: 'XII',
+    title: 'Prontuário de St. Jude',
+    category: 'cidade',
+    locationHint: 'Ala da Peste e Sanatório — Pátio de Quarentena',
+    body: 'No último inverno da febre rubra, as portas do sanatório foram pregadas por fora com tábuas e correntes. Os sobreviventes ainda vagam entre os casebres do sul, esquecidos pelas rondas da capital.',
   },
 ];
 
 export interface ContextPrompt {
-  type: 'feed' | 'snuff' | 'sabotageBell' | 'hideCorpse' | 'memory' | 'restCoffin';
+  type: 'feed' | 'interrogate' | 'snuff' | 'sabotageBell' | 'hideCorpse' | 'memory' | 'restCoffin';
   label: string;
   keyHint: string;
   isStealthKill?: boolean;
   isAerialKill?: boolean;
   targetName?: string;
+  bloodTypeLabel?: string;
+  bloodPurity?: number;
+  purityTier?: BloodPurityTier;
+  bloodColor?: string;
 }
 
 export type SuspicionTier = 'Silencioso' | 'Inquietação' | 'Caça Ativa' | 'Lei Marcial';
@@ -1408,7 +1589,7 @@ export interface NpcWeakness {
 
 export interface NpcDossierProfile {
   name: string;
-  archetype: 'noble' | 'guard' | 'cultist';
+  archetype: 'noble' | 'guard' | 'cultist' | 'informant';
   title: string;
   district: string;
   yieldLabel: string;
@@ -1514,6 +1695,31 @@ export const NPC_DOSSIER_PROFILES: NpcDossierProfile[] = [
         description:
           'Se drenado sob lampiões, seu corpo dispara a Infâmia rapidamente; oculte o corpo com [G] ou drene nas sombras.',
         discoveryHint: 'Oculte um corpo com [G] ou drene o Magistrado.',
+      },
+    ],
+  },
+  {
+    name: 'Lady Isolde',
+    archetype: 'noble',
+    title: 'Herdeira de Highgate',
+    district: 'Bairro Nobre de Highgate',
+    yieldLabel: '+52 Sangue · +62 Essência · +2 Domínio',
+    behavior:
+      'Passeia pelas praças e vitrines fortemente vigiadas de Highgate; contrata Guarda-Costas rapidamente se a Infâmia do bairro subir.',
+    weaknesses: [
+      {
+        id: 'unwary_watch',
+        label: 'Distração Aristocrática',
+        description:
+          'Para com frequência para conferir o relógio de bolso; drene-a durante a distração para ganhar +14 Essência extras.',
+        discoveryHint: 'Observe-a parar com o relógio de bolso ou drene-a em estado desavisado.',
+      },
+      {
+        id: 'burnt_wing_shadow',
+        label: 'Sombra da Ala Incendiada',
+        description:
+          'Atraia-a com ruído ou Ofuscação até as passagens escuras da ala nobre abandonada para evitar as rondas dobradas de Highgate.',
+        discoveryHint: 'Apague um lampião próximo ou aborde-a pelas sombras de Highgate.',
       },
     ],
   },
@@ -1692,6 +1898,56 @@ export const NPC_DOSSIER_PROFILES: NpcDossierProfile[] = [
       },
     ],
   },
+  {
+    name: 'Espião da Taberna',
+    archetype: 'informant',
+    title: 'Olheiro das Vielas',
+    district: 'Becos & Praça da Fonte',
+    yieldLabel: '+26 Sangue · +24 Essência · -15% Infâmia ([G])',
+    behavior:
+      'Escuta passos e vigia esquinas; se perceber o vampiro exposto, sopra um apito metálico e corre para alertar o guarda ou sino mais próximo.',
+    weaknesses: [
+      {
+        id: 'silenced_whistle',
+        label: 'Interrogatório nas Sombras',
+        description:
+          'Aproxime-se sem alerta e pressione [G] para coagir suas anotações: silencia o setor (-15% Infâmia), revela fraquezas e expõe alvos por 22s.',
+        discoveryHint: 'Interrogue um Informante com [G] ou drene-o furtivamente.',
+      },
+      {
+        id: 'shadow_blind',
+        label: 'Alvo Isolado na Penumbra',
+        description:
+          'Não porta armas pesadas; sob Ofuscação ou abaixo de 38% de exposição, perde tempo anotando e pode ser abordado sem reação.',
+        discoveryHint: 'Aborde-o nas sombras com [V] ou drene-o antes que apite.',
+      },
+    ],
+  },
+  {
+    name: 'Corvo da Vigília',
+    archetype: 'informant',
+    title: 'Delator Noturno',
+    district: 'Avenida Vitoriana & Catedral',
+    yieldLabel: '+28 Sangue · +24 Essência · Mapa Tático ([G])',
+    behavior:
+      'Circular entre lampiões anotando suspeitos; um único aviso dele ao guarda ou sino próximo dispara a Infâmia do distrito.',
+    weaknesses: [
+      {
+        id: 'ledger_extract',
+        label: 'Extração do Caderno',
+        description:
+          'Interrogar [G] ou drenar furtivamente [F] confisca seus registros da noite, revelando fraquezas no Dossiê e concedendo +24 Essência.',
+        discoveryHint: 'Execute Interrogatório [G] nele para extrair inteligência.',
+      },
+      {
+        id: 'whistle_intercept',
+        label: 'Corte antes da Denúncia',
+        description:
+          'Se entrar em pânico, atordoe-o com Dominação, Laço das Sombras ou Enxame antes que alcance um guarda.',
+        discoveryHint: 'Intercepte-o ao fugir ou examine-o com Sentido Carmesim [V].',
+      },
+    ],
+  },
 ];
 
 export interface HudSnapshot {
@@ -1731,7 +1987,10 @@ export interface HudSnapshot {
   isAstralScout: boolean;
   isAbyssalShroud: boolean;
   isShadowDecoyActive: boolean;
+  isIntelRevealed: boolean;
   powerRegenRemaining: number;
+  martialSurgeRemaining: number;
+  crimsonScanTarget: CrimsonScanTarget | null;
   isFeeding: boolean;
   feedProgress: number;
   feedTargetName: string | null;

@@ -10,6 +10,13 @@ export class GothicAudioEngine {
   private whisperGain: GainNode | null = null;
   private whisperFormantA: BiquadFilterNode | null = null;
   private whisperFormantB: BiquadFilterNode | null = null;
+  // Camada de áudio espacial 3D para imersão em sombras e becos
+  private shadowBedPanner: PannerNode | null = null;
+  private shadowBedGain: GainNode | null = null;
+  private shadowBedFilter: BiquadFilterNode | null = null;
+  private shadowBedHighFilter: BiquadFilterNode | null = null;
+  private shadowEventTimer = 3.5;
+  private shadowOrbitAngle = 1.65;
   private ambientStarted = false;
   private ambientDetailTimer = 7.5;
   private muted = false;
@@ -25,6 +32,10 @@ export class GothicAudioEngine {
       this.ctx = null;
     }
     this.ambientStarted = false;
+    this.shadowBedPanner = null;
+    this.shadowBedGain = null;
+    this.shadowBedFilter = null;
+    this.shadowBedHighFilter = null;
   }
 
   public isMuted(): boolean {
@@ -217,6 +228,341 @@ export class GothicAudioEngine {
     whisperFormantB.connect(whisperGain);
     whisperGain.connect(this.masterGain);
     whisperSrc.start();
+
+    // Camada espacial 3D contínua de sussurros sombrios (órbita lenta pelos flancos em sombras/becos)
+    const sbBufSize = ctx.sampleRate * 4;
+    const sbBuf = ctx.createBuffer(1, sbBufSize, ctx.sampleRate);
+    const sbData = sbBuf.getChannelData(0);
+    let sbPrev = 0;
+    let sbPink = 0;
+    for (let i = 0; i < sbBufSize; i++) {
+      const white = Math.random() * 2 - 1;
+      const airy = white - sbPrev * 0.72;
+      sbPrev = white;
+      sbPink = 0.94 * sbPink + white * 0.16;
+      const pulse =
+        0.35 +
+        0.65 *
+          Math.max(
+            0,
+            Math.sin((i / ctx.sampleRate) * 1.45) * Math.cos((i / ctx.sampleRate) * 0.52 + 0.8),
+          );
+      sbData[i] = (airy * 0.62 + sbPink * 0.38) * pulse;
+    }
+    const sbSrc = ctx.createBufferSource();
+    sbSrc.buffer = sbBuf;
+    sbSrc.loop = true;
+
+    const shadowBedFilter = ctx.createBiquadFilter();
+    shadowBedFilter.type = 'bandpass';
+    shadowBedFilter.frequency.value = 540;
+    shadowBedFilter.Q.value = 4.6;
+
+    const shadowBedHighFilter = ctx.createBiquadFilter();
+    shadowBedHighFilter.type = 'bandpass';
+    shadowBedHighFilter.frequency.value = 1680;
+    shadowBedHighFilter.Q.value = 5.8;
+
+    const sbLfo = ctx.createOscillator();
+    const sbLfoGain = ctx.createGain();
+    sbLfo.frequency.value = 0.17;
+    sbLfoGain.gain.value = 340;
+    sbLfo.connect(sbLfoGain);
+    sbLfoGain.connect(shadowBedHighFilter.frequency);
+    sbLfo.start();
+
+    const shadowBedGain = ctx.createGain();
+    shadowBedGain.gain.value = 0.0001;
+
+    const shadowBedPanner = this.createSpatialPanner(ctx, 2.8, 34, 1.2);
+    this.setPannerPosition(shadowBedPanner, 5.5, 1.6, 5.5, ctx.currentTime);
+
+    this.shadowBedFilter = shadowBedFilter;
+    this.shadowBedHighFilter = shadowBedHighFilter;
+    this.shadowBedGain = shadowBedGain;
+    this.shadowBedPanner = shadowBedPanner;
+
+    sbSrc.connect(shadowBedFilter);
+    sbSrc.connect(shadowBedHighFilter);
+    shadowBedFilter.connect(shadowBedGain);
+    shadowBedHighFilter.connect(shadowBedGain);
+    shadowBedGain.connect(shadowBedPanner);
+    shadowBedPanner.connect(this.masterGain);
+    sbSrc.start();
+  }
+
+  private createSpatialPanner(
+    ctx: AudioContext,
+    refDistance = 3.5,
+    maxDistance = 38,
+    rolloffFactor = 1.25,
+  ): PannerNode {
+    const panner = ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = refDistance;
+    panner.maxDistance = maxDistance;
+    panner.rolloffFactor = rolloffFactor;
+    panner.coneInnerAngle = 360;
+    panner.coneOuterAngle = 360;
+    panner.coneOuterGain = 0;
+    return panner;
+  }
+
+  private setPannerPosition(
+    panner: PannerNode,
+    x: number,
+    y: number,
+    z: number,
+    time: number,
+  ): void {
+    if (panner.positionX) {
+      panner.positionX.setValueAtTime(x, time);
+      panner.positionY.setValueAtTime(y, time);
+      panner.positionZ.setValueAtTime(z, time);
+    } else {
+      panner.setPosition(x, y, z);
+    }
+  }
+
+  // Sincroniza o ouvinte 3D da Web Audio com a posição e orientação da câmera em primeira pessoa
+  public updateSpatialListener(
+    px: number,
+    py: number,
+    pz: number,
+    fx: number,
+    fy: number,
+    fz: number,
+  ): void {
+    if (!this.ctx || !this.ambientStarted) return;
+    const listener = this.ctx.listener;
+    const t = this.ctx.currentTime;
+    if (listener.positionX && listener.forwardX && listener.upY) {
+      listener.positionX.setValueAtTime(px, t);
+      listener.positionY.setValueAtTime(py, t);
+      listener.positionZ.setValueAtTime(pz, t);
+      listener.forwardX.setValueAtTime(fx, t);
+      listener.forwardY.setValueAtTime(fy, t);
+      listener.forwardZ.setValueAtTime(fz, t);
+      listener.upX.setValueAtTime(0, t);
+      listener.upY.setValueAtTime(1, t);
+      listener.upZ.setValueAtTime(0, t);
+    } else if (typeof listener.setPosition === 'function') {
+      listener.setPosition(px, py, pz);
+      listener.setOrientation(fx, fy, fz, 0, 1, 0);
+    }
+  }
+
+  // Atualiza leito espacial de sombras e dispara sussurros/ecos góticos 3D conforme shadowImmersion
+  public updateShadowSpatialAudio(
+    dt: number,
+    shadowImmersion: number,
+    playerPos: { x: number; y: number; z: number },
+    playerYaw: number,
+    inAlleyOrShadow: boolean,
+  ): void {
+    if (!this.ctx || !this.masterGain || !this.ambientStarted || this.muted) return;
+    const t = this.ctx.currentTime;
+    const clampedShadow = Math.max(0, Math.min(1, shadowImmersion));
+    const effectiveDepth = Math.min(1, clampedShadow * (inAlleyOrShadow ? 1.16 : 0.94));
+
+    if (this.shadowBedGain && this.shadowBedPanner) {
+      // Sussurros espaciais crescem organicamente ao entrar em vielas e sombras profundas
+      const targetBedGain =
+        effectiveDepth > 0.04 ? 0.008 + Math.pow(effectiveDepth, 1.25) * 0.11 : 0.0001;
+      this.shadowBedGain.gain.setTargetAtTime(targetBedGain, t, 0.35);
+
+      // Orbita lentamente atrás/pelos lados do jogador para criar sensação de presença oculta
+      this.shadowOrbitAngle += dt * (0.24 + effectiveDepth * 0.36);
+      const orbitDist = 7.8 - effectiveDepth * 3.2;
+      const biasRear = playerYaw + Math.PI + Math.sin(this.shadowOrbitAngle) * 1.35;
+      const sx = playerPos.x - Math.sin(biasRear) * orbitDist;
+      const sz = playerPos.z - Math.cos(biasRear) * orbitDist;
+      const sy = playerPos.y + 1.45 + Math.sin(this.shadowOrbitAngle * 1.7) * 0.85;
+      this.setPannerPosition(this.shadowBedPanner, sx, sy, sz, t);
+
+      if (this.shadowBedFilter && this.shadowBedHighFilter) {
+        this.shadowBedFilter.frequency.setTargetAtTime(480 + effectiveDepth * 260, t, 0.4);
+        this.shadowBedHighFilter.frequency.setTargetAtTime(1450 + effectiveDepth * 780, t, 0.4);
+      }
+    }
+
+    if (effectiveDepth < 0.08 && !inAlleyOrShadow) return;
+
+    const rate = 0.5 + effectiveDepth * 1.45 + (inAlleyOrShadow ? 0.35 : 0);
+    this.shadowEventTimer -= dt * rate;
+    if (this.shadowEventTimer <= 0) {
+      this.shadowEventTimer = 4.4 + Math.random() * 4.6 - effectiveDepth * 1.4;
+      this.playSpatialGothicEvent(effectiveDepth, playerPos, playerYaw, inAlleyOrShadow);
+    }
+  }
+
+  private playSpatialGothicEvent(
+    depth: number,
+    playerPos: { x: number; y: number; z: number },
+    playerYaw: number,
+    inAlleyOrShadow: boolean,
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+
+    // Posiciona fonte sonora 3D em becos/beirais atrás ou nos flancos do campo de visão
+    const sideSign = Math.random() < 0.5 ? -1 : 1;
+    const offsetAngle = playerYaw + sideSign * (0.85 + Math.random() * 1.95);
+    const dist = 7.5 + Math.random() * 11.5 - depth * 2.5;
+    const heightOffset = Math.random() < 0.35 ? 3.5 + Math.random() * 4.5 : 0.8 + Math.random() * 1.8;
+    const wx = playerPos.x - Math.sin(offsetAngle) * dist;
+    const wz = playerPos.z - Math.cos(offsetAngle) * dist;
+    const wy = playerPos.y + heightOffset;
+
+    const panner = this.createSpatialPanner(ctx, 3.4, 38, 1.15);
+    this.setPannerPosition(panner, wx, wy, wz, t);
+    panner.connect(this.masterGain);
+
+    const roll = Math.random();
+    const strength = 0.45 + depth * 0.75;
+
+    if (roll < 0.42) {
+      // 1. Sussurro distante com eco sutil de viela
+      const syllables = depth > 0.55 ? 3 : 2;
+      for (let s = 0; s < syllables; s++) {
+        const start = t + s * (0.28 + Math.random() * 0.14);
+        const dur = 0.26 + Math.random() * 0.18;
+        const len = Math.floor(ctx.sampleRate * dur);
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const ch = buf.getChannelData(0);
+        let prev = 0;
+        for (let i = 0; i < len; i++) {
+          const w = Math.random() * 2 - 1;
+          const env = Math.sin((i / len) * Math.PI);
+          ch[i] = (w - prev * 0.64) * env;
+          prev = w;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+
+        const formant = ctx.createBiquadFilter();
+        formant.type = 'bandpass';
+        const fBase = 880 + s * 240 + Math.random() * 340;
+        formant.frequency.setValueAtTime(fBase, start);
+        formant.frequency.exponentialRampToValueAtTime(fBase * (Math.random() < 0.5 ? 1.28 : 0.76), start + dur);
+        formant.Q.value = 6.5;
+
+        const g = ctx.createGain();
+        const peak = (0.08 + depth * 0.14) * (s === 0 ? 1.0 : 0.75);
+        g.gain.setValueAtTime(0.0005, start);
+        g.gain.linearRampToValueAtTime(peak, start + dur * 0.35);
+        g.gain.exponentialRampToValueAtTime(0.0004, start + dur);
+
+        // Eco suave simulando reflexão em paredes de pedra
+        const echoDelay = ctx.createDelay(0.4);
+        echoDelay.delayTime.value = 0.17 + s * 0.03;
+        const echoGain = ctx.createGain();
+        echoGain.gain.value = 0.32;
+
+        src.connect(formant);
+        formant.connect(g);
+        g.connect(panner);
+        g.connect(echoDelay);
+        echoDelay.connect(echoGain);
+        echoGain.connect(panner);
+        src.start(start);
+      }
+    } else if (roll < 0.64) {
+      // 2. Suspiro espectral de órgão/catedral distante (trítono menor sombrio)
+      const chord = Math.random() < 0.5 ? [73.42, 110.0, 155.56] : [65.41, 98.0, 138.59];
+      chord.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const f = ctx.createBiquadFilter();
+        const g = ctx.createGain();
+        osc.type = idx === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.97, t + 2.4);
+        f.type = 'lowpass';
+        f.frequency.setValueAtTime(240 + depth * 180, t);
+        f.frequency.exponentialRampToValueAtTime(120, t + 2.4);
+        g.gain.setValueAtTime(0.0004, t);
+        g.gain.linearRampToValueAtTime((0.055 * strength) / (idx + 1), t + 0.55);
+        g.gain.exponentialRampToValueAtTime(0.0004, t + 2.45);
+        osc.connect(f);
+        f.connect(g);
+        g.connect(panner);
+        osc.start(t);
+        osc.stop(t + 2.5);
+      });
+    } else if (roll < 0.82) {
+      // 3. Rangido distante de portão de ferro ou corrente enferrujada em viela
+      const osc = ctx.createOscillator();
+      const mod = ctx.createOscillator();
+      const modGain = ctx.createGain();
+      const f = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      const baseF = 240 + Math.random() * 140;
+      osc.frequency.setValueAtTime(baseF, t);
+      osc.frequency.exponentialRampToValueAtTime(baseF * 0.68, t + 0.72);
+      mod.frequency.value = 18 + Math.random() * 14;
+      modGain.gain.value = 38;
+      mod.connect(modGain);
+      modGain.connect(osc.frequency);
+      f.type = 'bandpass';
+      f.frequency.value = 620;
+      f.Q.value = 5.0;
+      g.gain.setValueAtTime(0.0005, t);
+      g.gain.linearRampToValueAtTime(0.045 * strength, t + 0.14);
+      g.gain.exponentialRampToValueAtTime(0.0004, t + 0.78);
+      osc.connect(f);
+      f.connect(g);
+      g.connect(panner);
+      mod.start(t);
+      osc.start(t);
+      mod.stop(t + 0.8);
+      osc.stop(t + 0.8);
+    } else if (roll < 0.92 && inAlleyOrShadow) {
+      // 4. Gotejamento reverberado em abóbada ou bueiro sombrio
+      [0, 0.22].forEach((offset, idx) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        const f0 = 780 + Math.random() * 420;
+        osc.frequency.setValueAtTime(f0, t + offset);
+        osc.frequency.exponentialRampToValueAtTime(f0 * 1.48, t + offset + 0.065);
+        g.gain.setValueAtTime(0.0004, t + offset);
+        g.gain.linearRampToValueAtTime((idx === 0 ? 0.055 : 0.022) * strength, t + offset + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0003, t + offset + 0.16);
+        osc.connect(g);
+        g.connect(panner);
+        osc.start(t + offset);
+        osc.stop(t + offset + 0.18);
+      });
+    } else {
+      // 5. Bater distante de asas ou farfalhar sombrio cruzando os beirais
+      for (let flap = 0; flap < 3; flap++) {
+        const start = t + flap * 0.13;
+        const dur = 0.11;
+        const len = Math.floor(ctx.sampleRate * dur);
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const ch = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          ch[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const f = ctx.createBiquadFilter();
+        f.type = 'bandpass';
+        f.frequency.setValueAtTime(460 + flap * 90, start);
+        f.Q.value = 1.9;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0005, start);
+        g.gain.linearRampToValueAtTime(0.075 * strength * (1 - flap * 0.18), start + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.0004, start + dur);
+        src.connect(f);
+        f.connect(g);
+        g.connect(panner);
+        src.start(start);
+      }
+    }
   }
 
   public setAmbientFocus(active: boolean): void {
@@ -1469,5 +1815,60 @@ export class GothicAudioEngine {
     f.connect(g);
     g.connect(this.masterGain);
     src.start(t);
+  }
+
+  public playInformantWhistle(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const t = ctx.currentTime;
+
+    // Trinado agudo metálico de apito vitoriano quando um Informante denuncia o vampiro
+    [0, 0.14].forEach((offset, idx) => {
+      const osc = ctx.createOscillator();
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      const baseFreq = idx === 0 ? 2280 : 2520;
+      osc.frequency.setValueAtTime(baseFreq, t + offset);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.92, t + offset + 0.11);
+      lfo.frequency.value = 34;
+      lfoGain.gain.value = 110;
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.frequency);
+
+      g.gain.setValueAtTime(0.001, t + offset);
+      g.gain.linearRampToValueAtTime(0.11, t + offset + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + offset + 0.12);
+
+      osc.connect(g);
+      g.connect(this.masterGain!);
+      lfo.start(t + offset);
+      osc.start(t + offset);
+      lfo.stop(t + offset + 0.13);
+      osc.stop(t + offset + 0.13);
+    });
+  }
+
+  public playInterrogateExtract(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const t = ctx.currentTime;
+
+    // Pulso hipnótico grave + sopro sombrio de extração mental
+    [138.59, 185.0, 207.65].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = idx === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t + idx * 0.05);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.85, t + 0.65);
+      g.gain.setValueAtTime(0.001, t + idx * 0.05);
+      g.gain.linearRampToValueAtTime(0.12 / (idx + 1), t + idx * 0.05 + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.68);
+      osc.connect(g);
+      g.connect(this.masterGain!);
+      osc.start(t + idx * 0.05);
+      osc.stop(t + 0.72);
+    });
   }
 }

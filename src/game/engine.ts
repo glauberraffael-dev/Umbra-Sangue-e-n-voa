@@ -25,11 +25,16 @@ import {
 import type { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import type { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import type { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { createShadowComposer, PS2_INTERNAL_SCALE } from './postprocessing';
+import {
+  computePs2Resolution,
+  createShadowComposer,
+  PS2_INTERNAL_SCALE,
+} from './postprocessing';
 import { createGothicTextures, type GothicTextures } from './textures';
 import {
   ACTIVE_POWER_LIST,
   ALL_SKILL_NODES,
+  BLOOD_TYPE_META,
   DEFAULT_EQUIPPED_POWERS,
   DEFAULT_HOTKEYS,
   DISCIPLINE_DEFINITIONS,
@@ -44,7 +49,10 @@ import {
   formatKeyCodeLabel,
   isSkillNodeAvailable,
   type ActivePowerId,
+  type BloodPurityTier,
+  type BloodTypeId,
   type ContextPrompt,
+  type CrimsonScanTarget,
   type DisciplineId,
   type DisciplineLevels,
   type DistrictId,
@@ -72,8 +80,11 @@ const _color2 = new THREE.Color();
 const _color3 = new THREE.Color();
 const _skyZenithTarget = new THREE.Color();
 const _dawnGlowTarget = new THREE.Color();
-const _sunStartPos = new THREE.Vector3(-28, 52, -32);
-const _sunDawnPos = new THREE.Vector3(68, 22, -16);
+const _sunStartPos = new THREE.Vector3(-42, 74, -46);
+const _sunDawnPos = new THREE.Vector3(96, 30, -24);
+const LAMP_POOL_SIZE = 16;
+const _poolIndices = new Int32Array(LAMP_POOL_SIZE);
+const _poolDists = new Float32Array(LAMP_POOL_SIZE);
 
 interface NpcEntity {
   id: number;
@@ -116,6 +127,9 @@ interface NpcEntity {
   frameIsMoving: boolean;
   walkPhase: number;
   huntPoints: number;
+  bloodType: BloodTypeId;
+  bloodPurity: number;
+  purityTier: BloodPurityTier;
   bloodReward: number;
   essenceReward: number;
   respawnTimer: number;
@@ -128,6 +142,11 @@ interface NpcEntity {
   possessTimer: number;
   possessPos: THREE.Vector3;
   boltCooldown: number;
+  lanternDousedTimer: number;
+  unwaryDistractedTimer: number;
+  unwaryCooldown: number;
+  intelExtracted: boolean;
+  denounceTargetGuard: NpcEntity | null;
 }
 
 interface ShadowProjectile {
@@ -436,6 +455,7 @@ export class VampireGameEngine {
   private hemiLight!: THREE.HemisphereLight;
   private moonLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
+  private lampLightPool: THREE.PointLight[] = [];
   private skyDome!: THREE.Mesh;
   private skyMat!: THREE.ShaderMaterial;
   private skyUniforms!: {
@@ -575,6 +595,8 @@ export class VampireGameEngine {
   private nightTimer = 0;
   private nightDuration = 220;
   private powerRegenTimer = 0;
+  private martialSurgeTimer = 0;
+  private intelRevealTimer = 0;
   private dawnWarned = false;
   private dawnBroken = false;
   private dawnBurnTickTimer = 0;
@@ -598,6 +620,9 @@ export class VampireGameEngine {
     alleys: 0,
     avenue: 0,
     cemetery: 0,
+    noble_quarter: 0,
+    industrial_ruins: 0,
+    plague_ward: 0,
   };
   private nextNpcId = 1;
   private disciplines: DisciplineLevels = { ...INITIAL_DISCIPLINE_LEVELS };
@@ -661,6 +686,7 @@ export class VampireGameEngine {
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.imageRendering = 'pixelated';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -675,7 +701,7 @@ export class VampireGameEngine {
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(66, width / height, 0.08, 280);
+    this.camera = new THREE.PerspectiveCamera(66, width / height, 0.08, 340);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
@@ -744,7 +770,7 @@ export class VampireGameEngine {
         }
       `,
     });
-    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(215, 24, 14), this.skyMat);
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(280, 24, 14), this.skyMat);
     this.skyDome.renderOrder = -10;
     this.skyDome.frustumCulled = false;
     this.scene.add(this.skyDome);
@@ -759,8 +785,8 @@ export class VampireGameEngine {
     this.moonLight.shadow.mapSize.width = 2048;
     this.moonLight.shadow.mapSize.height = 2048;
     this.moonLight.shadow.camera.near = 5;
-    this.moonLight.shadow.camera.far = 175;
-    const d = 76;
+    this.moonLight.shadow.camera.far = 260;
+    const d = 128;
     this.moonLight.shadow.camera.left = -d;
     this.moonLight.shadow.camera.right = d;
     this.moonLight.shadow.camera.top = d;
@@ -772,6 +798,14 @@ export class VampireGameEngine {
     this.rimLight = new THREE.DirectionalLight(0x3b4899, 0.15);
     this.rimLight.position.set(30, 20, 40);
     this.scene.add(this.rimLight);
+
+    // Pool fixo de 16 PointLights dinâmicas atribuídas aos lampiões acesos mais próximos da câmera (mantém 60fps)
+    for (let i = 0; i < LAMP_POOL_SIZE; i++) {
+      const pl = new THREE.PointLight(0xff9436, 0, 19.5, 1.85);
+      pl.position.set(0, -100, 0);
+      this.scene.add(pl);
+      this.lampLightPool.push(pl);
+    }
 
     this.textures = createGothicTextures(this.renderer);
     this.mats = createGothicMaterialLibrary(this.textures, this.sharedUniforms);
@@ -935,9 +969,12 @@ export class VampireGameEngine {
       ),
     );
     const batMat = new THREE.MeshBasicMaterial({ color: 0x0b0d14, side: THREE.DoubleSide });
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 20; i++) {
       const bat = new THREE.Mesh(batGeo, batMat);
-      bat.position.set(Math.cos(i) * 16, 21 + (i % 5) * 2.5, -36 + Math.sin(i) * 14);
+      const zone = Math.floor(i / 5);
+      const cx = zone === 2 ? -105 : zone === 3 ? 58 : 0;
+      const cz = zone === 0 ? -38 : zone === 1 ? -95 : zone === 2 ? -10 : 98;
+      bat.position.set(cx + Math.cos(i) * 14, 21 + (i % 5) * 2.5, cz + Math.sin(i) * 14);
       this.scene.add(bat);
       this.ambientBats.push(bat);
     }
@@ -1065,6 +1102,9 @@ export class VampireGameEngine {
   }
 
   private getDistrictAt(pos: THREE.Vector3): DistrictId {
+    if (pos.z >= 84) return 'plague_ward';
+    if (pos.x < -86) return 'industrial_ruins';
+    if (pos.x >= 86) return 'noble_quarter';
     if (pos.z < -22) return 'cathedral';
     if (pos.x >= 34 && pos.z < 45) return 'cemetery';
     if (pos.x < -16 && pos.z < 45) return 'alleys';
@@ -1179,6 +1219,8 @@ export class VampireGameEngine {
 
     const statusTier: NpcStatusTier = isPatriarch
       ? 'patriarca'
+      : archetype === 'informant'
+      ? 'informante'
       : archetype === 'hunter'
       ? 'cacador'
       : archetype === 'noble'
@@ -1198,12 +1240,61 @@ export class VampireGameEngine {
     const huntPoints =
       isPatriarch || isMagistrate || isEliteGuard || archetype === 'bodyguard' || archetype === 'hunter'
         ? 3
-        : archetype === 'noble' || archetype === 'guard' || archetype === 'cultist'
+        : archetype === 'noble' || archetype === 'guard' || archetype === 'cultist' || archetype === 'informant'
         ? 2
         : 1;
 
-    // Essence rewards scaled directly by social/tactical risk!
-    const bloodReward = isPatriarch
+    const bloodType: BloodTypeId =
+      archetype === 'noble'
+        ? 'nobre'
+        : archetype === 'cultist'
+        ? 'oculto'
+        : archetype === 'guard' || archetype === 'bodyguard' || archetype === 'hunter'
+        ? 'marcial'
+        : archetype === 'informant'
+        ? 'informante'
+        : archetype === 'beggar'
+        ? 'impuro'
+        : 'comum';
+
+    const bloodPurity =
+      bloodType === 'nobre'
+        ? isPatriarch
+          ? 99
+          : isMagistrate
+          ? 94
+          : 84 + ((id * 7) % 13)
+        : bloodType === 'oculto'
+        ? 72 + ((id * 11) % 17)
+        : bloodType === 'marcial'
+        ? archetype === 'hunter'
+          ? 76 + ((id * 5) % 9)
+          : archetype === 'bodyguard'
+          ? 72 + ((id * 7) % 11)
+          : 60 + ((id * 9) % 15)
+        : bloodType === 'informante'
+        ? 56 + ((id * 13) % 17)
+        : bloodType === 'impuro'
+        ? 12 + ((id * 7) % 17)
+        : 38 + ((id * 11) % 21);
+
+    const purityTier: BloodPurityTier =
+      bloodPurity >= 92
+        ? 'Sublime'
+        : bloodPurity >= 75
+        ? 'Puro'
+        : bloodPurity >= 58
+        ? 'Vigoroso'
+        : bloodPurity >= 32
+        ? 'Comum'
+        : 'Turvo';
+
+    const purityRatio = bloodPurity / 100;
+    rig.bloodVisionMat.uniforms.uPurity.value = purityRatio;
+    rig.bloodVisionMat.uniforms.uBloodColor.value.setHex(BLOOD_TYPE_META[bloodType].veinColorHex);
+
+    // Essence and blood rewards scaled by social risk + individual blood purity!
+    const baseBlood = isPatriarch
       ? 60
       : isMagistrate
       ? 54
@@ -1223,11 +1314,14 @@ export class VampireGameEngine {
       ? 36
       : archetype === 'cultist'
       ? 36
+      : archetype === 'informant'
+      ? 28
       : archetype === 'beggar'
-      ? 18
-      : 24;
+      ? 14
+      : 22;
+    const bloodReward = Math.max(12, Math.round(baseBlood + (purityRatio - 0.45) * 10));
 
-    const essenceReward = isPatriarch
+    const baseEssence = isPatriarch
       ? 78
       : isMagistrate
       ? 66
@@ -1249,9 +1343,12 @@ export class VampireGameEngine {
       ? 36
       : archetype === 'cultist'
       ? 34
+      : archetype === 'informant'
+      ? 26
       : archetype === 'beggar'
-      ? 9
-      : 16;
+      ? 8
+      : 15;
+    const essenceReward = Math.max(7, Math.round(baseEssence + (purityRatio - 0.45) * 10));
 
     const maxHp =
       archetype === 'bodyguard'
@@ -1266,6 +1363,8 @@ export class VampireGameEngine {
         ? 44
         : archetype === 'noble'
         ? 35
+        : archetype === 'informant'
+        ? 32
         : archetype === 'beggar'
         ? 22
         : 28;
@@ -1277,6 +1376,8 @@ export class VampireGameEngine {
         ? 2.75 + night * 0.14
         : archetype === 'guard'
         ? 2.55 + night * 0.15
+        : archetype === 'informant'
+        ? 2.28
         : archetype === 'noble'
         ? 2.15
         : archetype === 'cultist'
@@ -1325,6 +1426,9 @@ export class VampireGameEngine {
       frameIsMoving: false,
       walkPhase: Math.random() * 6.28,
       huntPoints,
+      bloodType,
+      bloodPurity,
+      purityTier,
       bloodReward,
       essenceReward,
       respawnTimer: 0,
@@ -1337,6 +1441,11 @@ export class VampireGameEngine {
       possessTimer: 0,
       possessPos: pos.clone(),
       boltCooldown: 0.6 + Math.random() * 0.8,
+      lanternDousedTimer: 0,
+      unwaryDistractedTimer: 0,
+      unwaryCooldown: 5 + Math.random() * 8,
+      intelExtracted: false,
+      denounceTargetGuard: null,
     };
   }
 
@@ -1347,7 +1456,7 @@ export class VampireGameEngine {
     this.npcs = [];
     this.nextNpcId = 1;
 
-    const mainCandidates = ['Lorde Valerius', 'Condessa Eleanor', 'Magistrado Vance', 'Barão Thorne'];
+    const mainCandidates = ['Lorde Valerius', 'Condessa Eleanor', 'Magistrado Vance', 'Barão Thorne', 'Lady Isolde'];
     this.mainTargetName = mainCandidates[(night - 1) % mainCandidates.length];
     this.mainTargetDefeated = false;
     const mainRouteIndexMap: Record<string, number> = {
@@ -1355,6 +1464,7 @@ export class VampireGameEngine {
       'Barão Thorne': 1,
       'Magistrado Vance': 2,
       'Condessa Eleanor': 3,
+      'Lady Isolde': 5,
     };
     const mainRouteIdx = mainRouteIndexMap[this.mainTargetName] ?? 0;
 
@@ -1366,6 +1476,7 @@ export class VampireGameEngine {
       guard: 0,
       bodyguard: 0,
       hunter: 0,
+      informant: 0,
     };
 
     const addNpc = (
@@ -1375,13 +1486,14 @@ export class VampireGameEngine {
       forcedName?: string,
     ) => {
       const names: Record<NpcArchetype, string[]> = {
-        citizen: ['Camponês Noturno', 'Ferreiro Tardio', 'Peregrino'],
-        beggar: ['Mendigo das Ruas', 'Eremita do Beco', 'Cego do Porto'],
+        citizen: ['Camponês Noturno', 'Ferreiro Tardio', 'Operário Errante', 'Peregrino'],
+        beggar: ['Mendigo das Ruas', 'Eremita do Beco', 'Cego do Porto', 'Trapeiro dos Cortiços', 'Sobrevivente da Peste'],
         cultist: ['Acólito do Eclipse', 'Boticário', 'Fanático da Catedral', 'Sacerdote da Névoa'],
-        noble: ['Lorde Valerius', 'Condessa Eleanor', 'Barão Thorne', 'Magistrado Vance'],
+        noble: ['Lorde Valerius', 'Condessa Eleanor', 'Barão Thorne', 'Magistrado Vance', 'Lady Isolde'],
         guard: ['Caçador da Vigília', 'Inquisidor de Prata', 'Sentinela Sacra', 'Alabardeiro'],
         bodyguard: ['Guarda-Costas Juramentado'],
         hunter: ['Caçador de Vampiros'],
+        informant: ['Espião da Taberna', 'Corvo da Vigília'],
       };
       const nameList = names[archetype];
       const name = forcedName ?? nameList[archetypeCounts[archetype] % nameList.length];
@@ -1392,22 +1504,52 @@ export class VampireGameEngine {
       return npc;
     };
 
+    // Civis: presença moderada na Avenida e 1 peregrino assustado na Ala da Peste
     this.world.citizenRoutes.forEach((route, idx) => {
-      addNpc('citizen', route, idx);
-      if (idx % 2 === 0) addNpc('citizen', route, idx + 2);
+      const forcedCitizen = idx === 8 ? 'Peregrino' : undefined;
+      addNpc('citizen', route, idx, forcedCitizen);
+      if (idx === 0 || idx === 3) addNpc('citizen', route, idx + 2);
     });
 
+    // Informantes rondando cruzamentos, Highgate e as ruínas fabris
+    const informantSpecs: Array<{ route: THREE.Vector3[] | undefined; name?: string }> = [
+      { route: this.world.citizenRoutes[5] },
+      { route: this.world.citizenRoutes[6] },
+      { route: this.world.nobleRoutes[5], name: 'Corvo da Vigília' },
+      { route: this.world.beggarRoutes[5], name: 'Espião da Taberna' },
+    ];
+    if (night >= 2) {
+      informantSpecs.push({ route: this.world.citizenRoutes[7] });
+    }
+    informantSpecs.forEach((spec, i) => {
+      if (spec.route && spec.route.length > 0) {
+        addNpc('informant', spec.route, (i + 1) % spec.route.length, spec.name);
+      }
+    });
+
+    // Mendigos concentrados nos Cortiços/Becos Pobres, Ruínas Fabris e Ala da Peste (0 no Bairro Nobre)
     this.world.beggarRoutes.forEach((route, idx) => {
       addNpc('beggar', route, idx);
     });
 
+    // Ocultistas e Boticários nas ruínas, Catedral, Abadia e Sanatório da Peste
     this.world.cultistRoutes.forEach((route, idx) => {
-      addNpc('cultist', route, idx);
+      const forcedCultist =
+        idx === 5
+          ? 'Boticário'
+          : idx === 4
+          ? 'Fanático da Catedral'
+          : idx === 6
+          ? 'Sacerdote da Névoa'
+          : undefined;
+      addNpc('cultist', route, idx, forcedCultist);
     });
 
+    // Nobres na Mansão, Avenida Norte e Bairro Nobre de Highgate
     this.world.nobleRoutes.forEach((route, idx) => {
       const isMain = idx === mainRouteIdx;
-      const noble = addNpc('noble', route, idx, isMain ? this.mainTargetName : undefined);
+      const defaultNoble = idx === 5 ? 'Lady Isolde' : undefined;
+      const noble = addNpc('noble', route, idx, isMain ? this.mainTargetName : defaultNoble);
       if (isMain) {
         noble.isMainTarget = true;
         noble.essenceReward += 25;
@@ -1418,24 +1560,32 @@ export class VampireGameEngine {
       if (this.districtInfamy[nobleDist] >= DISTRICT_META[nobleDist].bodyguardThreshold) {
         this.spawnBodyguardForNoble(noble, false);
       }
-      if (idx === 0 || night >= 2) {
+      if ((idx === 0 || idx === 5) && night >= 2) {
         addNpc('noble', route, idx + 2);
       }
     });
 
-    const guardCount = Math.min(this.world.guardRoutes.length + night, 11);
-    for (let i = 0; i < guardCount; i++) {
-      const route = this.world.guardRoutes[i % this.world.guardRoutes.length];
-      addNpc('guard', route, (i * 2) % route.length);
+    // Vigilância diferenciada por distrito: pesada em Highgate & Avenida, leve nos Cortiços, esparsa nas áreas abandonadas
+    const activeGuardIndices = new Set<number>([0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    if (night >= 2 || this.districtInfamy.alleys >= 35) {
+      activeGuardIndices.add(2);
     }
+    this.world.guardRoutes.forEach((route, idx) => {
+      if (!activeGuardIndices.has(idx)) return;
+      addNpc('guard', route, (idx * 2) % route.length);
+    });
 
-    const hunterCount =
+    // Caçadores de Vampiros: mobilização antecipada no Bairro Nobre (Highgate) e na Avenida
+    const avenueHunters =
       this.districtInfamy.avenue >= 35 || night >= 2
-        ? Math.min(Math.max(1, night - 1 + (this.districtInfamy.avenue >= 65 ? 1 : 0)), this.world.hunterRoutes.length)
+        ? Math.min(Math.max(1, night - 1 + (this.districtInfamy.avenue >= 65 ? 1 : 0)), 4)
         : 0;
-    for (let i = 0; i < hunterCount; i++) {
-      const route = this.world.hunterRoutes[i % this.world.hunterRoutes.length];
-      addNpc('hunter', route, i);
+    for (let i = 0; i < avenueHunters; i++) {
+      const route = this.world.hunterRoutes[i];
+      if (route) addNpc('hunter', route, i);
+    }
+    if ((this.districtInfamy.noble_quarter >= 25 || night >= 2) && this.world.hunterRoutes[4]) {
+      addNpc('hunter', this.world.hunterRoutes[4], 0);
     }
   }
 
@@ -1464,7 +1614,20 @@ export class VampireGameEngine {
     if (this.isInSafeCemetery(pos)) return;
     const dId = this.getDistrictAt(pos);
     const meta = DISTRICT_META[dId];
-    const mult = dId === 'alleys' ? 0.85 : dId === 'cemetery' ? 1.1 : dId === 'avenue' ? 1.15 : 1.0;
+    const mult =
+      dId === 'noble_quarter'
+        ? 1.25
+        : dId === 'avenue'
+        ? 1.15
+        : dId === 'cemetery'
+        ? 1.1
+        : dId === 'alleys'
+        ? 0.85
+        : dId === 'plague_ward'
+        ? 0.8
+        : dId === 'industrial_ruins'
+        ? 0.75
+        : 1.0;
     const prev = this.districtInfamy[dId];
     const next = THREE.MathUtils.clamp(prev + amount * mult, 0, 100);
     this.districtInfamy[dId] = next;
@@ -1480,14 +1643,18 @@ export class VampireGameEngine {
       }
     }
 
-    if (prev < 40 && next >= 40 && this.world.hunterRoutes.length > 0) {
+    const hunterThreshold = dId === 'noble_quarter' ? 30 : 40;
+    if (prev < hunterThreshold && next >= hunterThreshold && this.world.hunterRoutes.length > 0) {
       const activeHunters = this.npcs.filter((n) => n.archetype === 'hunter' && n.state !== 'drained').length;
       if (activeHunters < this.world.hunterRoutes.length) {
-        const route = this.world.hunterRoutes[activeHunters % this.world.hunterRoutes.length];
+        const route =
+          dId === 'noble_quarter' && this.world.hunterRoutes[4]
+            ? this.world.hunterRoutes[4]
+            : this.world.hunterRoutes[activeHunters % Math.min(4, this.world.hunterRoutes.length)];
         const hunter = this.createNpcEntity('hunter', 'Caçador de Vampiros', route, 0, this.nightNumber);
         this.npcs.push(hunter);
         this.showBanner(
-          `Ordem Escarlate mobilizada: um Caçador de Vampiros entrou na Avenida Vitoriana!`,
+          `Ordem Escarlate mobilizada: um Caçador de Vampiros entrou em ${meta.name}!`,
           3.8,
         );
       }
@@ -1550,6 +1717,9 @@ export class VampireGameEngine {
       alleys: 0,
       avenue: 0,
       cemetery: 0,
+      noble_quarter: 0,
+      industrial_ruins: 0,
+      plague_ward: 0,
     };
     this.huntLog = [];
     this.isCrouching = false;
@@ -1558,6 +1728,8 @@ export class VampireGameEngine {
     this.nightNumber = 1;
     this.nightTimer = 0;
     this.powerRegenTimer = 0;
+    this.martialSurgeTimer = 0;
+    this.intelRevealTimer = 0;
     this.dawnWarned = false;
     this.dawnBroken = false;
     this.dawnBurnTickTimer = 0;
@@ -1647,6 +1819,8 @@ export class VampireGameEngine {
     this.nightNumber += 1;
     this.nightTimer = 0;
     this.powerRegenTimer = 0;
+    this.martialSurgeTimer = 0;
+    this.intelRevealTimer = 0;
     this.dawnWarned = false;
     this.dawnBroken = false;
     this.dawnBurnTickTimer = 0;
@@ -2055,8 +2229,15 @@ export class VampireGameEngine {
   }
 
   private setLampLit(lamp: StreetLampInstance, lit: boolean): void {
+    if (lamp.permanentlyBroken) {
+      lamp.isLit = false;
+      lamp.flameMesh.visible = false;
+      lamp.poolMesh.visible = false;
+      lamp.lightConeMesh.visible = false;
+      lamp.extinguishTimer = 0;
+      return;
+    }
     lamp.isLit = lit;
-    lamp.pointLight.intensity = lit ? 28 : 0;
     lamp.flameMesh.visible = lit;
     lamp.poolMesh.visible = lit;
     lamp.lightConeMesh.visible = lit;
@@ -2341,10 +2522,8 @@ export class VampireGameEngine {
     this.composer?.setSize(w, h);
     this.bloomPass?.resolution.set(Math.max(256, w), Math.max(256, h));
     if (this.shadowPass) {
-      this.shadowPass.uniforms.uResolution.value.set(
-        Math.max(360, Math.round(w * 0.5)),
-        Math.max(240, Math.round(h * 0.5)),
-      );
+      const ps2Res = computePs2Resolution(w, h);
+      this.shadowPass.uniforms.uResolution.value.set(ps2Res.w, ps2Res.h);
     }
   }
 
@@ -2527,10 +2706,13 @@ export class VampireGameEngine {
 
     for (let i = 0; i < this.ambientBats.length; i++) {
       const b = this.ambientBats[i];
+      const zone = Math.floor(i / 5);
+      const cx = zone === 2 ? -105 : zone === 3 ? 58 : 0;
+      const cz = zone === 0 ? -38 : zone === 1 ? -95 : zone === 2 ? -10 : 98;
       const ang = t * (0.45 + (i % 3) * 0.12) + i * 0.8;
       const rad = 14 + (i % 4) * 4;
-      b.position.x = Math.cos(ang) * rad;
-      b.position.z = -38 + Math.sin(ang) * rad;
+      b.position.x = cx + Math.cos(ang) * rad;
+      b.position.z = cz + Math.sin(ang) * rad;
       b.position.y = 21 + Math.sin(t * 3 + i) * 1.5;
       b.rotation.y = -ang;
     }
@@ -2548,6 +2730,7 @@ export class VampireGameEngine {
       this.fpArms.root.visible = false;
       this.shadowImmersion = THREE.MathUtils.damp(this.shadowImmersion, 0, 6.0, realDt);
       this.audio.updateWhisperAmbience(0, 0);
+      this.audio.updateShadowSpatialAudio(realDt, 0, this.playerPos, this.camYaw, false);
       if (this.shadowPass) {
         this.shadowPass.uniforms.uTime.value = t;
         this.shadowPass.uniforms.uShadowDepth.value = this.shadowImmersion;
@@ -2575,6 +2758,7 @@ export class VampireGameEngine {
       }
       this.shadowImmersion = THREE.MathUtils.damp(this.shadowImmersion, 0, 6.0, realDt);
       this.audio.updateWhisperAmbience(0, 0);
+      this.audio.updateShadowSpatialAudio(realDt, 0, this.playerPos, this.camYaw, false);
       if (this.shadowPass) {
         this.shadowPass.uniforms.uTime.value = t;
         this.shadowPass.uniforms.uShadowDepth.value = this.shadowImmersion;
@@ -2602,6 +2786,8 @@ export class VampireGameEngine {
 
     this.nightTimer += dt;
     this.powerRegenTimer = Math.max(0, this.powerRegenTimer - dt);
+    this.martialSurgeTimer = Math.max(0, this.martialSurgeTimer - dt);
+    this.intelRevealTimer = Math.max(0, this.intelRevealTimer - dt);
     const cdDt = dt * (this.powerRegenTimer > 0 ? 2.0 : 1.0);
 
     this.cooldowns.shadowDash = Math.max(0, this.cooldowns.shadowDash - cdDt);
@@ -2674,14 +2860,53 @@ export class VampireGameEngine {
       }
     }
 
-    for (const lamp of this.world.lamps) {
+    // Atualiza temporizadores dos lampiões e atribui o pool de 16 PointLights aos lampiões acesos mais próximos
+    _poolIndices.fill(-1);
+    _poolDists.fill(1e9);
+    let maxSlot = 0;
+    let maxSlotDist = 1e9;
+    const camX = this.camera.position.x;
+    const camZ = this.camera.position.z;
+
+    for (let i = 0; i < this.world.lamps.length; i++) {
+      const lamp = this.world.lamps[i];
       if (lamp.isLit) {
-        lamp.pointLight.intensity = 36.5 + Math.sin(t * 7 + lamp.id) * 2.2;
-      } else if (lamp.extinguishTimer > 0) {
+        const dx = lamp.position.x - camX;
+        const dz = lamp.position.z - camZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < maxSlotDist) {
+          _poolIndices[maxSlot] = i;
+          _poolDists[maxSlot] = dSq;
+          let nextMaxSlot = 0;
+          let nextMaxDist = _poolDists[0];
+          for (let s = 1; s < LAMP_POOL_SIZE; s++) {
+            if (_poolDists[s] > nextMaxDist) {
+              nextMaxDist = _poolDists[s];
+              nextMaxSlot = s;
+            }
+          }
+          maxSlot = nextMaxSlot;
+          maxSlotDist = nextMaxDist;
+        }
+      } else if (!lamp.permanentlyBroken && lamp.extinguishTimer > 0) {
         lamp.extinguishTimer -= dt;
         if (lamp.extinguishTimer <= 0) {
           this.setLampLit(lamp, true);
         }
+      }
+    }
+
+    for (let s = 0; s < this.lampLightPool.length; s++) {
+      const pl = this.lampLightPool[s];
+      const lampIdx = _poolIndices[s];
+      if (lampIdx >= 0) {
+        const lamp = this.world.lamps[lampIdx];
+        const dist = Math.sqrt(_poolDists[s]);
+        const fade = dist <= 48 ? 1.0 : Math.max(0, 1 - (dist - 48) / 18);
+        pl.position.set(lamp.position.x, lamp.position.y + 4.45, lamp.position.z);
+        pl.intensity = (36.5 + Math.sin(t * 7 + lamp.id) * 2.2) * fade;
+      } else {
+        pl.intensity = 0;
       }
     }
 
@@ -2790,6 +3015,40 @@ export class VampireGameEngine {
       }
     }
     this.audio.updateWhisperAmbience(suspicionTension, npcProximityTension);
+
+    // Sincroniza ouvinte 3D da Web Audio com a câmera e aciona sussurros/sons góticos espaciais por shadowImmersion
+    const cosPitch = Math.cos(this.camPitch);
+    const lookFx = -Math.sin(this.camYaw) * cosPitch;
+    const lookFy = Math.sin(this.camPitch);
+    const lookFz = -Math.cos(this.camYaw) * cosPitch;
+    this.audio.updateSpatialListener(
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z,
+      lookFx,
+      lookFy,
+      lookFz,
+    );
+    let inShadowPocket =
+      curDistrict === 'alleys' ||
+      curDistrict === 'cemetery' ||
+      curDistrict === 'industrial_ruins' ||
+      curDistrict === 'plague_ward';
+    if (!inShadowPocket) {
+      for (const sz of this.world.shadowZones) {
+        if (Math.hypot(sz.x - this.playerPos.x, sz.z - this.playerPos.z) <= sz.radius + 1.5) {
+          inShadowPocket = true;
+          break;
+        }
+      }
+    }
+    this.audio.updateShadowSpatialAudio(
+      dt,
+      this.shadowImmersion,
+      this.playerPos,
+      this.camYaw,
+      inShadowPocket,
+    );
 
     // Occultist/Apothecary Blood Power Regeneration Buff
     if (this.powerRegenTimer > 0) {
@@ -3175,7 +3434,7 @@ export class VampireGameEngine {
     this.clawComboResetTimer = 0.95;
 
     const isFinisher = step === 2;
-    const fast = this.celerityTimer > 0;
+    const fast = this.celerityTimer > 0 || this.martialSurgeTimer > 0;
     this.clawSlashDuration = isFinisher ? (fast ? 0.22 : 0.3) : fast ? 0.18 : 0.24;
     this.clawSlashTimer = this.clawSlashDuration;
     this.clawCooldown = isFinisher ? (fast ? 0.26 : 0.44) : fast ? 0.2 : 0.34;
@@ -3276,6 +3535,7 @@ export class VampireGameEngine {
         const meleeInfamyMap: Record<NpcArchetype, number> = {
           beggar: 12,
           citizen: 18,
+          informant: 15,
           cultist: 22,
           guard: 26,
           bodyguard: 30,
@@ -3339,6 +3599,9 @@ export class VampireGameEngine {
         this.isCrimsonSense = !this.isCrimsonSense;
         this.crimsonTarget = this.isCrimsonSense ? 1.0 : 0.0;
         this.audio.playCrimsonSense(this.isCrimsonSense);
+        if (this.isCrimsonSense) {
+          this.showBanner('Visão de Sangue ativa — Pureza e fluxo arterial revelados através das paredes.', 2.6);
+        }
       }
     }
 
@@ -3639,10 +3902,12 @@ export class VampireGameEngine {
 
       if (this.feedTimer <= 0) {
         const target = this.feedTarget;
+        const wasUnwaryNoble =
+          target.archetype === 'noble' && (target.unwaryDistractedTimer > 0 || target.state === 'resting');
         target.state = 'drained';
         target.rig.hpBarGroup.visible = false;
         target.rig.alertSpriteMesh.visible = false;
-        target.rig.crimsonPulseMesh.visible = false;
+        target.rig.bloodVisionGroup.visible = false;
         if (target.rig.visionCone) target.rig.visionCone.visible = false;
         target.corpseDiscovered = false;
         target.rig.bodyGroup.rotation.z = 0;
@@ -3703,15 +3968,39 @@ export class VampireGameEngine {
         const aerialBonus = aerialUsed
           ? 15 + corniceBonus + (this.hasSkill('amal_nightmare') ? 15 : 0)
           : 0;
+        const isGuardTierTarget =
+          target.archetype === 'guard' || target.archetype === 'bodyguard' || target.archetype === 'hunter';
+        const unwaryNobleBonus = stealthUsed && wasUnwaryNoble ? 14 : 0;
+        const dousedGuardBonus = stealthUsed && isGuardTierTarget && target.lanternDousedTimer > 0 ? 10 : 0;
+        const selectiveHuntBonus =
+          stealthUsed && this.isCrimsonSense && target.bloodPurity >= 75 ? 10 : 0;
+        const impureMalaise = target.bloodType === 'impuro' && !this.hasSkill('met_1');
+        let grantedMartialSurge = false;
+        if (stealthUsed && target.bloodType === 'marcial') {
+          this.martialSurgeTimer = 14.0;
+          grantedMartialSurge = true;
+        }
         this.feedIsAerial = false;
         this.feedIsStealth = true;
-        const healBonus = (this.hasSkill('met_1') ? 10 : 0) + (aerialUsed && this.hasSkill('amal_nightmare') ? 18 : 0);
+        const healBonus =
+          (this.hasSkill('met_1') ? 10 : 0) +
+          (aerialUsed && this.hasSkill('amal_nightmare') ? 18 : 0) +
+          (grantedMartialSurge ? 8 : 0);
         const prevBlood = this.blood;
         this.blood = Math.min(this.maxBlood, this.blood + target.bloodReward + corniceBlood);
         const gainedBlood = Math.round(this.blood - prevBlood);
-        this.health = Math.min(this.maxHealth, this.health + 12 + healBonus);
+        if (impureMalaise) {
+          this.health = Math.max(8, this.health - 5);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.14);
+        } else {
+          this.health = Math.min(this.maxHealth, this.health + 12 + healBonus);
+        }
         const gainedEssence = stealthUsed
-          ? Math.round(target.essenceReward * essenceBonus * obfBonus) + aerialBonus
+          ? Math.round(target.essenceReward * essenceBonus * obfBonus) +
+            aerialBonus +
+            unwaryNobleBonus +
+            dousedGuardBonus +
+            selectiveHuntBonus
           : Math.max(4, Math.round(target.essenceReward * 0.45));
         this.pendingEssence += gainedEssence;
 
@@ -3722,11 +4011,7 @@ export class VampireGameEngine {
         this.totalKills += 1;
         if (target.archetype === 'noble') this.noblesDrained += 1;
         if (target.isMainTarget) this.mainTargetDefeated = true;
-        if (
-          target.archetype === 'guard' ||
-          target.archetype === 'bodyguard' ||
-          target.archetype === 'hunter'
-        ) {
+        if (isGuardTierTarget) {
           this.guardsSlain += 1;
         }
 
@@ -3734,6 +4019,10 @@ export class VampireGameEngine {
           ? 'Bote Aéreo Letal'
           : !stealthUsed
           ? 'Execução em Combate'
+          : unwaryNobleBonus > 0
+          ? 'Emboscada Desavisada'
+          : dousedGuardBonus > 0
+          ? 'Caça no Breu'
           : wasObfuscated
           ? 'Drenagem sob Ofuscação'
           : 'Drenagem Furtiva';
@@ -3743,6 +4032,7 @@ export class VampireGameEngine {
         const infamyMap: Record<NpcArchetype, number> = {
           beggar: 3,
           citizen: 8,
+          informant: 10,
           cultist: 12,
           guard: 16,
           bodyguard: 22,
@@ -3750,7 +4040,11 @@ export class VampireGameEngine {
           noble: 26,
         };
         const distId = this.getDistrictAt(target.position);
-        const isBusyArea = distId === 'avenue' || distId === 'cathedral' || distId === 'cemetery';
+        const isBusyArea =
+          distId === 'avenue' ||
+          distId === 'cathedral' ||
+          distId === 'cemetery' ||
+          distId === 'noble_quarter';
         if (!stealthUsed) {
           this.addDistrictInfamy(target.position, Math.round(infamyMap[target.archetype] * 1.35) + 4);
         } else if (completionWitnessed) {
@@ -3781,12 +4075,22 @@ export class VampireGameEngine {
           grantedPowerRegen = true;
         }
 
+        // Informants yield tactical intel & suppress local Infamy if drained stealthily before extraction
+        let extractedInformantIntel = false;
+        if (target.archetype === 'informant' && stealthUsed && !target.intelExtracted) {
+          target.intelExtracted = true;
+          extractedInformantIntel = true;
+          this.districtInfamy[distId] = Math.max(0, Math.round(this.districtInfamy[distId] - 8));
+          this.intelRevealTimer = Math.max(this.intelRevealTimer, 14.0);
+        }
+
         // Strategic weakness discoveries from feeding & takedown method
         if (
           target.archetype === 'noble' ||
           target.archetype === 'guard' ||
           target.archetype === 'hunter' ||
-          target.archetype === 'cultist'
+          target.archetype === 'cultist' ||
+          target.archetype === 'informant'
         ) {
           const prof = NPC_DOSSIER_PROFILES.find((p) => p.name === target.name);
           if (prof) {
@@ -3807,16 +4111,28 @@ export class VampireGameEngine {
 
         this.audio.playFeedComplete();
         const bloodLabel = gainedBlood > 0 ? `+${gainedBlood} Sangue` : 'Sangue Máx.';
-        const bonusSuffix = unlockedMemTitle
+        const bonusSuffix = impureMalaise
+          ? ' · Sangue Turvo (-5 Vit.) — Use [V] para caça seletiva!'
+          : unlockedMemTitle
           ? ` · Memória: ${unlockedMemTitle}`
           : grantedPowerRegen
           ? ' · Regen. de Poder (18s)!'
+          : grantedMartialSurge
+          ? ' · Frenesi Marcial (14s)!'
+          : extractedInformantIntel
+          ? ' · Notas Extraídas (-8% Infâmia)!'
+          : selectiveHuntBonus > 0
+          ? ` · Caça Seletiva (${target.bloodPurity}% ${target.purityTier}, +10 Ess.)!`
+          : unwaryNobleBonus > 0
+          ? ' · Emboscada Desavisada (+14 Ess.)!'
+          : dousedGuardBonus > 0
+          ? ' · Caça no Breu (+10 Ess.)!'
           : target.corpseHidden
           ? ' (Oculto nas Sombras)'
           : ' ([G] ocultar corpo)';
         this.showBanner(
-          `${bloodLabel} · +${gainedEssence} Essência (pendente) — ${target.name}${bonusSuffix}`,
-          3.2,
+          `${bloodLabel} · +${gainedEssence} Essência — ${target.name} [${target.purityTier} ${target.bloodPurity}%]${bonusSuffix}`,
+          3.4,
         );
         this.pushHudSnapshot(true);
       }
@@ -4163,7 +4479,7 @@ export class VampireGameEngine {
       }
     }
 
-    // Hide Exposed Corpse (Key G)
+    // Hide Exposed Corpse OR Interrogate Nighttime Informant (Key G)
     if (this.justPressed.has('KeyG')) {
       const corpse = this.findNearbyExposedCorpse();
       if (corpse) {
@@ -4175,6 +4491,11 @@ export class VampireGameEngine {
           this.discoverWeakness('Magistrado Vance', 'silent_corpse');
         }
         this.showBanner('Corpo ocultado nas sombras.', 1.8);
+      } else {
+        const informant = this.findNearbyInterrogateTarget();
+        if (informant) {
+          this.interrogateInformant(informant);
+        }
       }
     }
 
@@ -4309,9 +4630,52 @@ export class VampireGameEngine {
         const range = this.hasSkill('ten_3') ? 17 : 14;
         const maxLamps = this.hasSkill('ten_3') ? 2 : 1;
         let snuffed = 0;
+        let dousedGuardLantern = false;
+        const lookX = -Math.sin(this.camYaw);
+        const lookZ = -Math.cos(this.camYaw);
+
+        // Prioriza lanterna de guarda se o jogador estiver mirando diretamente nela; caso contrário apaga lampiões próximos
+        const guardLanternTargets = this.npcs
+          .filter((npc) => {
+            if (npc.state === 'drained' || npc.lanternDousedTimer > 0) return false;
+            const carriesLantern =
+              npc.archetype === 'guard' ||
+              npc.archetype === 'bodyguard' ||
+              npc.archetype === 'hunter' ||
+              npc.archetype === 'cultist';
+            if (!carriesLantern) return false;
+            const d = npc.position.distanceTo(this.playerPos);
+            if (d > range) return false;
+            const dot = d > 0.05 ? ((npc.position.x - this.playerPos.x) / d) * lookX + ((npc.position.z - this.playerPos.z) / d) * lookZ : 1;
+            return dot >= 0.62 && hasLineOfSight(this.playerPos, npc.position, this.world.volumes);
+          })
+          .sort((a, b) => a.position.distanceToSquared(this.playerPos) - b.position.distanceToSquared(this.playerPos));
+
         const sorted = [...this.world.lamps]
           .filter((l) => l.isLit)
           .sort((a, b) => a.position.distanceToSquared(this.playerPos) - b.position.distanceToSquared(this.playerPos));
+
+        const nearestGuard = guardLanternTargets[0];
+        const nearestLamp = sorted[0];
+        const preferGuardFirst =
+          nearestGuard &&
+          (!nearestLamp ||
+            nearestGuard.position.distanceToSquared(this.playerPos) <=
+              nearestLamp.position.distanceToSquared(this.playerPos) + 12);
+
+        if (preferGuardFirst && nearestGuard) {
+          nearestGuard.lanternDousedTimer = 9.5;
+          if (nearestGuard.state === 'patrol' || nearestGuard.state === 'resting') {
+            nearestGuard.state = 'curious';
+            nearestGuard.stateTimer = 4.5;
+            nearestGuard.investigateArrived = true;
+            nearestGuard.investigatePos.copy(nearestGuard.position);
+          }
+          this.emitDarkSmoke(nearestGuard.position.clone().setY(nearestGuard.position.y + 1.15), 7, 0.55);
+          this.emitParticles(nearestGuard.position.clone().setY(nearestGuard.position.y + 1.25), 8, 0xff9c3b, 2.5, 0.45, -1.5, 0.8);
+          dousedGuardLantern = true;
+          snuffed++;
+        }
 
         for (const lamp of sorted) {
           if (snuffed >= maxLamps) break;
@@ -4327,12 +4691,32 @@ export class VampireGameEngine {
             snuffed++;
           }
         }
+
+        for (const guard of guardLanternTargets) {
+          if (snuffed >= maxLamps) break;
+          if (guard.lanternDousedTimer > 0) continue;
+          guard.lanternDousedTimer = 9.5;
+          if (guard.state === 'patrol' || guard.state === 'resting') {
+            guard.state = 'curious';
+            guard.stateTimer = 4.5;
+            guard.investigateArrived = true;
+            guard.investigatePos.copy(guard.position);
+          }
+          this.emitDarkSmoke(guard.position.clone().setY(guard.position.y + 1.15), 7, 0.55);
+          this.emitParticles(guard.position.clone().setY(guard.position.y + 1.25), 8, 0xff9c3b, 2.5, 0.45, -1.5, 0.8);
+          dousedGuardLantern = true;
+          snuffed++;
+        }
+
         if (snuffed > 0) {
           this.cooldowns.snuffLamp = this.getSkillCooldownMax('snuffLamp');
           this.blood = Math.max(0, this.blood - 8);
           this.castAnimTimer = 0.22;
           this.emitDarkSmoke(this.playerPos.clone().setY(this.playerPos.y + 0.9), 6, 0.55);
           this.audio.playSnuffLamp();
+          if (dousedGuardLantern) {
+            this.showBanner('Lanterna do guarda apagada pelas sombras (9.5s)!', 2.2);
+          }
         }
       }
     }
@@ -4398,6 +4782,11 @@ export class VampireGameEngine {
             this.emitDarkSmoke(lamp.position.clone().setY(4.45), 6, 0.6);
           }
         }
+        for (const npc of this.npcs) {
+          if (npc.state !== 'drained' && npc.position.distanceTo(this.playerPos) <= 9.5 && npc.rig.lanternMat) {
+            npc.lanternDousedTimer = 9.5;
+          }
+        }
         if (this.obfuscateTimer <= 0 && !this.hasSkill('amal_eclipse')) {
           this.reportSupernaturalWitness('Mortalha Abissal', 15.0, 12, 7);
         }
@@ -4440,6 +4829,9 @@ export class VampireGameEngine {
         for (const npc of this.npcs) {
           if (npc.state === 'drained') continue;
           const d = npc.position.distanceTo(this.playerPos);
+          if (d <= 13.0 && npc.rig.lanternMat) {
+            npc.lanternDousedTimer = 9.5;
+          }
           if (d <= 9.5) {
             npc.state = 'stunned';
             npc.stateTimer = 2.6;
@@ -4638,7 +5030,8 @@ export class VampireGameEngine {
       const crouchSpeed = this.hasSkill('ofu_1') ? 4.2 : 3.2;
       const batBonus = this.batFormTimer > 0 ? 1.45 : this.mistFormTimer > 0 ? 1.25 : 1.0;
       const celerityBonus = this.celerityTimer > 0 ? (this.hasSkill('rap_3') ? 1.55 : 1.42) : 1.0;
-      const speed = (crouchActive ? crouchSpeed : 6.4) * batBonus * celerityBonus;
+      const martialBonus = this.martialSurgeTimer > 0 ? 1.12 : 1.0;
+      const speed = (crouchActive ? crouchSpeed : 6.4) * batBonus * celerityBonus * martialBonus;
 
       // Sync character facing with first-person camera look direction
       this.playerYaw = Math.atan2(-Math.sin(this.camYaw), -Math.cos(this.camYaw));
@@ -5026,7 +5419,7 @@ export class VampireGameEngine {
     this.vampire.cape.rotation.z = THREE.MathUtils.damp(this.vampire.cape.rotation.z, targetCapeZ, capeSnapRate, dt);
     this.vampire.contactShadow.position.y = Math.max(0.02, floorY - this.playerPos.y + 0.02);
 
-    // Compute Stealth Exposure (0..100)
+    // Compute Stealth Exposure (0..100) including street lamps AND lit handheld guard/cultist lanterns
     let rawExposure = 14;
     for (const lamp of this.world.lamps) {
       if (!lamp.isLit) continue;
@@ -5034,6 +5427,24 @@ export class VampireGameEngine {
       const horizDist = Math.hypot(this.playerPos.x - lamp.position.x, this.playerPos.z - lamp.position.z);
       if (horizDist < 8.5 && vertDiff < 2.6) {
         rawExposure += (1 - horizDist / 8.5) * 82 * (1 - vertDiff / 2.6);
+      }
+    }
+    for (const npc of this.npcs) {
+      if (npc.state === 'drained' || npc.lanternDousedTimer > 0 || !npc.rig.lanternMat) continue;
+      const isGuardLantern =
+        npc.archetype === 'guard' || npc.archetype === 'bodyguard' || npc.archetype === 'hunter';
+      const maxBeamDist = isGuardLantern ? 7.6 : npc.archetype === 'cultist' ? 4.8 : 0;
+      if (maxBeamDist <= 0) continue;
+      const vertDiff = Math.abs(this.playerPos.y - npc.position.y);
+      const horizDist = Math.hypot(this.playerPos.x - npc.position.x, this.playerPos.z - npc.position.z);
+      if (horizDist < maxBeamDist && vertDiff < 2.5) {
+        const dx = (this.playerPos.x - npc.position.x) / Math.max(0.01, horizDist);
+        const dz = (this.playerPos.z - npc.position.z) / Math.max(0.01, horizDist);
+        const dot = dx * Math.sin(npc.yaw) + dz * Math.cos(npc.yaw);
+        if (dot > (isGuardLantern ? 0.18 : -0.2) && hasLineOfSight(npc.position, this.playerPos, this.world.volumes)) {
+          const beamFocus = isGuardLantern ? THREE.MathUtils.clamp((dot + 0.1) * 0.9, 0.35, 1.0) : 0.72;
+          rawExposure += (1 - horizDist / maxBeamDist) * (isGuardLantern ? 52 : 30) * beamFocus;
+        }
       }
     }
     for (const sz of this.world.shadowZones) {
@@ -5088,6 +5499,68 @@ export class VampireGameEngine {
       }
     }
     return null;
+  }
+
+  private findNearbyInterrogateTarget(): NpcEntity | null {
+    for (const npc of this.npcs) {
+      if (npc.archetype !== 'informant' || npc.state === 'drained' || npc.intelExtracted) continue;
+      if (npc.state === 'flee') continue;
+      const horiz = Math.hypot(npc.position.x - this.playerPos.x, npc.position.z - this.playerPos.z);
+      const vert = Math.abs(npc.position.y - this.playerPos.y);
+      if (horiz <= 2.95 && vert <= 1.8) {
+        return npc;
+      }
+    }
+    return null;
+  }
+
+  private interrogateInformant(npc: NpcEntity): void {
+    npc.intelExtracted = true;
+    npc.state = 'stunned';
+    npc.stateTimer = 8.5;
+    npc.suspicion = 0;
+    npc.targetBell = null;
+    npc.denounceTargetGuard = null;
+
+    const curDist = this.getDistrictAt(npc.position);
+    this.districtInfamy[curDist] = Math.max(0, Math.round(this.districtInfamy[curDist] - 15));
+    this.globalSuspicion = Math.max(0, Math.round(this.globalSuspicion - 8));
+    this.pendingEssence += 24;
+    this.intelRevealTimer = 22.0;
+
+    this.registerEncounter(npc, !this.encounteredTargets.has(npc.name));
+    this.discoverWeakness(npc.name, npc.name === 'Espião da Taberna' ? 'silenced_whistle' : 'ledger_extract');
+
+    let revealedNames = 0;
+    for (const other of this.npcs) {
+      if (other.state === 'drained' || other === npc) continue;
+      if (
+        other.archetype === 'noble' ||
+        other.archetype === 'guard' ||
+        other.archetype === 'hunter' ||
+        other.archetype === 'cultist'
+      ) {
+        this.registerEncounter(other, false);
+        const prof = NPC_DOSSIER_PROFILES.find((p) => p.name === other.name);
+        if (prof && revealedNames < 2) {
+          const existing = this.discoveredWeaknesses[other.name];
+          const nextWeak = prof.weaknesses.find((w) => !existing || !existing.has(w.id));
+          if (nextWeak) {
+            this.discoverWeakness(other.name, nextWeak.id);
+            revealedNames++;
+          }
+        }
+      }
+    }
+
+    this.recordHuntLog(npc, 'Interrogatório Sombrio', 24);
+    this.audio.playInterrogateExtract();
+    this.emitParticles(npc.position.clone().setY(npc.position.y + 1.4), 20, 0x38bdf8, 3.6, 0.6, 0.25, 1.15);
+    this.showBanner(
+      `Interrogatório (${npc.name}): -15% Infâmia · +24 Essência · Alvos revelados por 22s!`,
+      3.4,
+    );
+    this.pushHudSnapshot(true);
   }
 
   private findFeedCandidate(): { npc: NpcEntity; isStealth: boolean; isAerial: boolean } | null {
@@ -5238,7 +5711,7 @@ export class VampireGameEngine {
 
     for (const npc of this.npcs) {
       if (npc.state === 'drained') {
-        npc.rig.crimsonPulseMesh.visible = false;
+        npc.rig.bloodVisionGroup.visible = false;
         if (npc.rig.visionCone) npc.rig.visionCone.visible = false;
 
         // Weighted defeat collapse animation onto the cobblestones
@@ -5293,6 +5766,11 @@ export class VampireGameEngine {
           npc.targetBell = null;
           npc.corpseHidden = false;
           npc.corpseDiscovered = false;
+          npc.lanternDousedTimer = 0;
+          npc.unwaryDistractedTimer = 0;
+          npc.unwaryCooldown = 5 + Math.random() * 8;
+          npc.intelExtracted = false;
+          npc.denounceTargetGuard = null;
           npc.rig.bodyGroup.rotation.set(0, 0, 0);
           npc.rig.bodyGroup.position.y = 0;
           npc.rig.leftArm.rotation.set(0, 0, 0);
@@ -5323,20 +5801,68 @@ export class VampireGameEngine {
       npc.boltCooldown = Math.max(0, npc.boltCooldown - dt);
       npc.hitStaggerTimer = Math.max(0, npc.hitStaggerTimer - dt);
       npc.restCooldown = Math.max(0, npc.restCooldown - dt);
+      npc.lanternDousedTimer = Math.max(0, npc.lanternDousedTimer - dt);
+      npc.unwaryDistractedTimer = Math.max(0, npc.unwaryDistractedTimer - dt);
+      npc.unwaryCooldown = Math.max(0, npc.unwaryCooldown - dt);
+
+      const lanternIsLit = Boolean(npc.rig.lanternMat) && npc.lanternDousedTimer <= 0;
+      if (npc.rig.lanternBeamMesh) {
+        npc.rig.lanternBeamMesh.visible = lanternIsLit;
+      }
+      if (npc.rig.lanternPoolMesh) {
+        npc.rig.lanternPoolMesh.visible = lanternIsLit;
+        if (lanternIsLit) {
+          const swingX = Math.sin(npc.walkPhase * 0.5) * 0.25;
+          npc.rig.lanternPoolMesh.position.x = -0.32 + swingX;
+        }
+      }
+      if (npc.rig.lanternMat && !lanternIsLit) {
+        npc.rig.lanternMat.color.setHex(0x1f2937);
+      }
 
       const horizDist = Math.hypot(this.playerPos.x - npc.position.x, this.playerPos.z - npc.position.z);
       const vertDiff = Math.abs(this.playerPos.y - npc.position.y);
 
-      // Subtle red heartbeat pulses (golden-amber for the Main Target of the Night) visible through walls in Crimson Sense
-      if (senseVal > 0.04 && horizDist <= auspRange) {
-        npc.rig.crimsonPulseMesh.visible = true;
-        npc.rig.crimsonPulseMat.color.setHex(npc.isMainTarget ? 0xfbbf24 : 0xdc2626);
-        npc.rig.crimsonPulseMat.opacity =
-          senseVal *
-          ((npc.isMainTarget ? 0.24 : 0.14) +
-            0.16 * (0.5 + 0.5 * Math.sin(this.sharedUniforms.uTime.value * 5.2 + npc.id)));
+      // Shader X-Ray de Visão de Sangue através de paredes (Sentido Carmesim) ou Rede de Informantes
+      const intelActive = this.intelRevealTimer > 0 && horizDist <= 56;
+      if ((senseVal > 0.04 && horizDist <= auspRange) || intelActive) {
+        npc.rig.bloodVisionGroup.visible = true;
+        const bloodMeta = BLOOD_TYPE_META[npc.bloodType];
+        const pulseHex = npc.isMainTarget ? 0xfbbf24 : bloodMeta.veinColorHex;
+        const pulseStrength = senseVal > 0.04 ? senseVal : 0.72 * Math.min(1, this.intelRevealTimer / 3.0);
+        const maxRange = senseVal > 0.04 ? auspRange : 56;
+        const distFade = THREE.MathUtils.clamp(
+          1 - Math.max(0, horizDist - maxRange * 0.72) / Math.max(1, maxRange * 0.28),
+          0.14,
+          1.0,
+        );
+        const purityNorm = npc.bloodPurity / 100;
+        const heartRate =
+          npc.state === 'hunt' || npc.state === 'alert' || npc.state === 'flee'
+            ? 2.55
+            : npc.state === 'suspicious' || npc.state === 'curious'
+            ? 1.65
+            : npc.bloodType === 'impuro'
+            ? 0.68
+            : 1.12;
+
+        const uniforms = npc.rig.bloodVisionMat.uniforms;
+        uniforms.uSense.value = pulseStrength * distFade;
+        uniforms.uBloodColor.value.setHex(pulseHex);
+        uniforms.uPurity.value = purityNorm;
+        uniforms.uHeartRate.value = heartRate;
+        uniforms.uIsMainTarget.value = npc.isMainTarget ? 1.0 : 0.0;
+
+        const phase = this.sharedUniforms.uTime.value * heartRate * Math.PI + uniforms.uSeed.value;
+        const lub = Math.pow(Math.max(0, Math.sin(phase)), 6);
+        const dub = Math.pow(Math.max(0, Math.sin(phase - 0.52)), 8) * 0.65;
+        const heartWave = Math.min(1, lub + dub);
+        npc.rig.bloodVisionHeart.scale.setScalar(0.85 + 0.45 * heartWave * (0.4 + 0.6 * purityNorm));
+        npc.rig.bloodVisionHeartMat.color.setHex(pulseHex);
+        npc.rig.bloodVisionHeartMat.opacity =
+          pulseStrength * distFade * (0.3 + 0.65 * purityNorm) * (0.55 + 0.45 * heartWave);
       } else {
-        npc.rig.crimsonPulseMesh.visible = false;
+        npc.rig.bloodVisionGroup.visible = false;
       }
 
       // Update guard/bodyguard overhead HP bar when damaged
@@ -5441,7 +5967,8 @@ export class VampireGameEngine {
         npc.archetype === 'noble' ||
         npc.archetype === 'guard' ||
         npc.archetype === 'hunter' ||
-        npc.archetype === 'cultist'
+        npc.archetype === 'cultist' ||
+        npc.archetype === 'informant'
       ) {
         const detectRange = this.isCrimsonSense ? 26 : 15;
         if (horizDist <= detectRange && (this.isCrimsonSense || hasLineOfSight(this.playerPos, npc.position, this.world.volumes))) {
@@ -5472,21 +5999,32 @@ export class VampireGameEngine {
 
       const roleSightMult =
         npc.archetype === 'hunter' ? 1.18 : npc.archetype === 'bodyguard' ? 1.1 : 1.0;
+      const dousedGuardPenalty = isGuardRole && npc.lanternDousedTimer > 0 ? 0.58 : 1.0;
+      const nobleUnwary =
+        npc.archetype === 'noble' && (npc.unwaryDistractedTimer > 0 || npc.state === 'resting');
       const baseSight = isGuardRole
-        ? GUARD_VISION_RANGE * susSightMult * this.weatherVisionMult * roleSightMult
+        ? GUARD_VISION_RANGE * susSightMult * this.weatherVisionMult * roleSightMult * dousedGuardPenalty
+        : npc.archetype === 'informant'
+        ? 11.2 * this.weatherVisionMult
         : npc.archetype === 'beggar'
         ? 6.5 * this.weatherVisionMult
-        : 9.5 * this.weatherVisionMult;
-      const sightCos = isGuardRole ? guardCosThreshold : 0.42;
+        : 9.5 * this.weatherVisionMult * (nobleUnwary ? 0.65 : 1.0);
+      const sightCos = isGuardRole
+        ? guardCosThreshold
+        : npc.archetype === 'informant'
+        ? 0.35
+        : nobleUnwary
+        ? 0.72
+        : 0.42;
 
       const heightPenalty = this.playerPos.y - npc.position.y > 2.8 ? 0.42 : 1.0;
       const effectiveSightRange = baseSight * (0.45 + (this.exposure / 100) * 0.55) * heightPenalty;
 
       if (showConeForNpc) {
         const coneRange = isGuardRole
-          ? GUARD_VISION_RANGE * susSightMult * this.weatherVisionMult * roleSightMult
+          ? GUARD_VISION_RANGE * susSightMult * this.weatherVisionMult * roleSightMult * dousedGuardPenalty
           : baseSight;
-        const coneHalfFov = isGuardRole ? GUARD_HALF_FOV : Math.acos(0.42);
+        const coneHalfFov = isGuardRole ? GUARD_HALF_FOV : Math.acos(sightCos);
         this.updateNpcVisionConeMesh(npc, coneRange, coneHalfFov);
       }
 
@@ -5735,15 +6273,110 @@ export class VampireGameEngine {
             npc.waypointIndex = this.pickBestWaypoint(npc);
           }
         }
+      } else if (npc.archetype === 'informant') {
+        // Informantes observam esquinas, sopram apito e correm para denunciar aos guardas ou sinos
+        const hearsAsInformant =
+          !playerHidden && isFootstepLoud && horizDist < 5.8 * this.weatherNoiseMult && vertDiff < 2.2;
+        if (witnessesFeeding || (seesPlayer && this.exposure >= 38)) {
+          npc.restTimer = 0;
+          npc.suspicion = Math.min(1, npc.suspicion + dt * (witnessesFeeding ? 4.0 : 1.35));
+          npc.investigatePos.copy(this.playerPos);
+          if (npc.suspicion >= 0.88 && npc.state !== 'flee') {
+            npc.state = 'flee';
+            npc.stateTimer = 8.5;
+            npc.suspicion = 1;
+            this.audio.playInformantWhistle();
+            this.emitSoundEvent(npc.position, 14.0, 75, 0x38bdf8);
+
+            // Busca o guarda vivo mais próximo para denunciar (ou sino como fallback)
+            let nearestGuard: NpcEntity | null = null;
+            let nearestGuardDist = 36;
+            for (const other of this.npcs) {
+              if (
+                (other.archetype === 'guard' || other.archetype === 'bodyguard' || other.archetype === 'hunter') &&
+                other.state !== 'drained' &&
+                other.state !== 'stunned' &&
+                other.state !== 'possessed'
+              ) {
+                const dg = other.position.distanceTo(npc.position);
+                if (dg < nearestGuardDist) {
+                  nearestGuardDist = dg;
+                  nearestGuard = other;
+                }
+              }
+            }
+            npc.denounceTargetGuard = nearestGuard;
+            if (!nearestGuard) {
+              npc.targetBell = this.findNearestActiveBell(npc.position, 28);
+            }
+            this.showBanner(`${npc.name} soprou o apito e correu para denunciar você!`, 2.5);
+          } else if (npc.suspicion >= 0.28 && (npc.state === 'patrol' || npc.state === 'resting')) {
+            npc.state = 'curious';
+            npc.stateTimer = 4.5;
+            npc.investigateArrived = false;
+            this.audio.playSuspicionCue('curious');
+          }
+        } else if (hearsAsInformant && (npc.state === 'patrol' || npc.state === 'resting')) {
+          npc.restTimer = 0;
+          npc.suspicion = Math.max(npc.suspicion, 0.35);
+          npc.state = 'curious';
+          npc.stateTimer = 4.2;
+          npc.investigateArrived = false;
+          npc.investigatePos.copy(this.playerPos);
+        } else {
+          npc.suspicion = Math.max(0, npc.suspicion - dt * 0.25);
+          if (npc.state === 'resting') {
+            npc.restTimer -= dt;
+            if (npc.restTimer <= 0) {
+              npc.state = 'patrol';
+              npc.restCooldown = 11 + Math.random() * 8;
+            }
+          } else if (npc.state === 'flee' || npc.state === 'curious' || npc.state === 'suspicious') {
+            npc.stateTimer -= dt;
+            if (npc.stateTimer <= 0) {
+              npc.state = 'patrol';
+              npc.suspicion = 0;
+              npc.targetBell = null;
+              npc.denounceTargetGuard = null;
+              npc.waypointIndex = this.pickBestWaypoint(npc);
+            }
+          }
+        }
+
+        // Conclui denúncia se o Informante alcançar o guarda alvo
+        if (
+          npc.state === 'flee' &&
+          npc.denounceTargetGuard &&
+          npc.denounceTargetGuard.state !== 'drained' &&
+          npc.denounceTargetGuard.state !== 'stunned'
+        ) {
+          if (npc.position.distanceTo(npc.denounceTargetGuard.position) <= 3.2) {
+            const g = npc.denounceTargetGuard;
+            g.restTimer = 0;
+            g.state = 'alert';
+            g.suspicion = 1;
+            g.stateTimer = 9.5;
+            g.investigatePos.copy(this.playerPos);
+            this.addDistrictInfamy(npc.position, 14);
+            this.addGlobalSuspicion(10);
+            this.audio.playSuspicionCue('alert');
+            this.showBanner(`${npc.name} denunciou você a ${g.name}! (+14% Infâmia)`, 2.8);
+            npc.denounceTargetGuard = null;
+            npc.state = 'patrol';
+            npc.suspicion = 0;
+            npc.waypointIndex = this.pickBestWaypoint(npc);
+          }
+        }
       } else {
         // Citizens, Nobles, Beggars
         if (witnessesFeeding || (seesPlayer && this.exposure > 72)) {
           npc.restTimer = 0;
+          npc.unwaryDistractedTimer = 0;
           if (npc.state !== 'flee') {
             npc.state = 'flee';
             npc.stateTimer = 7.5;
-            if (witnessesFeeding) {
-              this.addGlobalSuspicion(npc.archetype === 'beggar' ? 6 : 15);
+            if (witnessesFeeding || npc.archetype === 'noble') {
+              this.addGlobalSuspicion(npc.archetype === 'beggar' ? 6 : 14);
               if (npc.archetype !== 'beggar') {
                 npc.targetBell = this.findNearestActiveBell(npc.position, 26);
                 this.showBanner(`${npc.name} correu para o sino!`, 2.2);
@@ -5812,8 +6445,17 @@ export class VampireGameEngine {
         npc.suspicion = 0;
         npc.attackWindup = 0;
         npc.targetBell = null;
+        npc.denounceTargetGuard = null;
         moveTarget = npc.route[npc.waypointIndex];
         moveSpeed *= 1.25;
+      } else if (
+        npc.archetype === 'informant' &&
+        npc.state === 'flee' &&
+        npc.denounceTargetGuard &&
+        npc.denounceTargetGuard.state !== 'drained'
+      ) {
+        moveTarget = npc.denounceTargetGuard.position;
+        moveSpeed *= 1.66;
       } else if (npc.targetBell && (npc.state === 'flee' || ((npc.state === 'alert' || npc.state === 'hunt') && horizDist > 6.5))) {
         moveTarget = npc.targetBell.position;
         moveSpeed *= 1.5;
@@ -5826,12 +6468,18 @@ export class VampireGameEngine {
           }
         } else if (npc.archetype === 'noble') {
           npc.yaw += Math.sin(this.sharedUniforms.uTime.value * 0.9 + npc.id) * dt * 0.38;
+        } else if (npc.archetype === 'informant') {
+          npc.yaw += Math.sin(this.sharedUniforms.uTime.value * 1.25 + npc.id) * dt * 0.85;
         } else if (isGuardRole) {
           const scanAmp = this.weather === 'fog' ? 1.25 : 0.75;
           npc.yaw += Math.sin(this.sharedUniforms.uTime.value * 1.4 + npc.id) * dt * scanAmp;
         }
       } else if (npc.state === 'patrol') {
-        if (npc.archetype === 'bodyguard' && npc.escortTarget && npc.escortTarget.state !== 'drained') {
+        if (npc.archetype === 'noble' && npc.unwaryDistractedTimer > 0) {
+          // Nobre desavisado parado olhando o relógio de bolso ou admirando vitrines
+          moveTarget = null;
+          npc.yaw += Math.sin(this.sharedUniforms.uTime.value * 0.8 + npc.id) * dt * 0.24;
+        } else if (npc.archetype === 'bodyguard' && npc.escortTarget && npc.escortTarget.state !== 'drained') {
           const esc = npc.escortTarget;
           const sinE = Math.sin(esc.yaw);
           const cosE = Math.cos(esc.yaw);
@@ -5844,9 +6492,13 @@ export class VampireGameEngine {
             moveTarget = null;
           }
         } else {
+          if (npc.archetype === 'noble' && npc.unwaryCooldown <= 0) {
+            npc.unwaryDistractedTimer = 3.6 + Math.random() * 1.8;
+            npc.unwaryCooldown = 11 + Math.random() * 7;
+          }
           moveTarget = npc.route[npc.waypointIndex];
           if (Math.hypot(npc.position.x - moveTarget.x, npc.position.z - moveTarget.z) < 1.05) {
-            // Check for lamp rest (guards), ritual chant (cultists), alley huddle (beggars) or courtly pause (nobles)
+            // Check for lamp rest (guards), ritual chant (cultists), alley huddle (beggars), eavesdrop (informants) or courtly pause (nobles)
             if (npc.restCooldown <= 0) {
               if (npc.archetype === 'guard') {
                 const nearLamp = this.world.lamps.find(
@@ -5861,9 +6513,14 @@ export class VampireGameEngine {
                     (this.weather === 'fog' ? 5.2 : this.weather === 'rain' ? 2.6 : 4.2) + Math.random() * 1.4;
                   moveTarget = null;
                 }
-              } else if (npc.archetype === 'beggar' || npc.archetype === 'cultist' || npc.archetype === 'noble') {
+              } else if (
+                npc.archetype === 'beggar' ||
+                npc.archetype === 'cultist' ||
+                npc.archetype === 'noble' ||
+                npc.archetype === 'informant'
+              ) {
                 npc.state = 'resting';
-                npc.restTimer = (npc.archetype === 'noble' ? 2.6 : 3.2) + Math.random() * 1.6;
+                npc.restTimer = (npc.archetype === 'noble' ? 2.8 : 3.2) + Math.random() * 1.6;
                 moveTarget = null;
               }
             }
@@ -6340,17 +6997,37 @@ export class VampireGameEngine {
         } else {
           const isInvestigatingWithLantern =
             isGuardRole && (npc.state === 'curious' || npc.state === 'suspicious');
+          const isNobleCheckingWatch =
+            npc.archetype === 'noble' && (npc.unwaryDistractedTimer > 0 || npc.state === 'resting');
+          const isInformantNoting =
+            npc.archetype === 'informant' && (npc.state === 'resting' || npc.state === 'curious');
           const targetLeftArm = isInvestigatingWithLantern
             ? -1.05
+            : isGuardRole && npc.lanternDousedTimer <= 0
+            ? -0.62 + Math.sin(npc.walkPhase * 0.5) * 0.14
+            : isNobleCheckingWatch
+            ? -0.85
+            : isInformantNoting
+            ? -0.78
             : npc.archetype === 'cultist'
             ? -0.78
             : legSwing * 0.4;
+          const targetRightArm =
+            npc.archetype === 'informant' && npc.state === 'flee'
+              ? -1.15
+              : -legSwing * 0.4;
           npc.rig.leftArm.rotation.x = THREE.MathUtils.damp(npc.rig.leftArm.rotation.x, targetLeftArm, 8, dt);
-          npc.rig.rightArm.rotation.x = THREE.MathUtils.damp(npc.rig.rightArm.rotation.x, -legSwing * 0.4, 8, dt);
+          npc.rig.rightArm.rotation.x = THREE.MathUtils.damp(npc.rig.rightArm.rotation.x, targetRightArm, 8, dt);
           npc.rig.leftArm.rotation.z = THREE.MathUtils.damp(npc.rig.leftArm.rotation.z, 0, 8, dt);
           npc.rig.rightArm.rotation.z = THREE.MathUtils.damp(npc.rig.rightArm.rotation.z, 0, 8, dt);
           if (npc.rig.lanternMat && npc.archetype !== 'cultist') {
-            npc.rig.lanternMat.color.setHex(isInvestigatingWithLantern ? 0xffe08a : 0xffaa44);
+            npc.rig.lanternMat.color.setHex(
+              npc.lanternDousedTimer > 0
+                ? 0x1f2937
+                : isInvestigatingWithLantern
+                ? 0xffe08a
+                : 0xffaa44,
+            );
           }
         }
       }
@@ -7027,12 +7704,76 @@ export class VampireGameEngine {
     this.setPhase('gameover');
   }
 
+  private computeCrimsonScanTarget(): CrimsonScanTarget | null {
+    if (!this.isCrimsonSense || this.astralActive) return null;
+    const auspRange = this.hasSkill('aus_2a') ? 52 : 36;
+    const cosPitch = Math.cos(this.camPitch);
+    const lookX = -Math.sin(this.camYaw) * cosPitch;
+    const lookY = Math.sin(this.camPitch);
+    const lookZ = -Math.cos(this.camYaw) * cosPitch;
+
+    let bestNpc: NpcEntity | null = null;
+    let bestScore = -Infinity;
+    let bestDist = 0;
+
+    for (const npc of this.npcs) {
+      if (npc.state === 'drained') continue;
+      const dx = npc.position.x - this.camera.position.x;
+      const dy = npc.position.y + 1.2 - this.camera.position.y;
+      const dz = npc.position.z - this.camera.position.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d < 0.8 || d > auspRange) continue;
+      const dot = (dx * lookX + dy * lookY + dz * lookZ) / d;
+      if (dot < 0.89) continue;
+      const score = (dot - 0.89) * 18.0 - d * 0.025;
+      if (score > bestScore) {
+        bestScore = score;
+        bestNpc = npc;
+        bestDist = d;
+      }
+    }
+
+    if (!bestNpc) return null;
+    const meta = BLOOD_TYPE_META[bestNpc.bloodType];
+    const isBehindWall = !hasLineOfSight(this.playerPos, bestNpc.position, this.world.volumes);
+    const stateLabel =
+      bestNpc.state === 'hunt' || bestNpc.state === 'alert'
+        ? 'Em Alerta'
+        : bestNpc.state === 'flee'
+        ? 'Em Fuga'
+        : bestNpc.state === 'suspicious' || bestNpc.state === 'curious'
+        ? 'Investigando'
+        : bestNpc.unwaryDistractedTimer > 0
+        ? 'Desavisado'
+        : 'Calmo';
+
+    return {
+      name: bestNpc.name,
+      bloodType: bestNpc.bloodType,
+      bloodTypeLabel: meta.label,
+      bloodPurity: bestNpc.bloodPurity,
+      purityTier: bestNpc.purityTier,
+      cssColor: bestNpc.isMainTarget ? '#fbbf24' : meta.cssColor,
+      distance: Math.round(bestDist),
+      isBehindWall,
+      isMainTarget: Boolean(bestNpc.isMainTarget),
+      isUnwary: bestNpc.unwaryDistractedTimer > 0,
+      stateLabel,
+      selectiveTip: bestNpc.isMainTarget ? 'Alvo Principal · +Essência Máx.' : meta.selectiveBonus,
+    };
+  }
+
   private computeContextPrompt(): ContextPrompt | null {
     if (this.feedTimer > 0) return null;
 
     const candidate = this.findFeedCandidate();
     if (candidate) {
       const hasCornice = this.hasSkill('rap_3b') || this.hasSkill('amal_nocturnal_stalker');
+      const showBloodInfo =
+        this.isCrimsonSense ||
+        candidate.npc.isMainTarget ||
+        this.encounteredTargets.has(candidate.npc.name);
+      const bMeta = BLOOD_TYPE_META[candidate.npc.bloodType];
       return {
         type: 'feed',
         keyHint: 'F',
@@ -7051,6 +7792,14 @@ export class VampireGameEngine {
         isStealthKill: candidate.isStealth,
         isAerialKill: candidate.isAerial,
         targetName: candidate.npc.name,
+        ...(showBloodInfo
+          ? {
+              bloodTypeLabel: bMeta.label,
+              bloodPurity: candidate.npc.bloodPurity,
+              purityTier: candidate.npc.purityTier,
+              bloodColor: candidate.npc.isMainTarget ? '#fbbf24' : bMeta.cssColor,
+            }
+          : {}),
       };
     }
 
@@ -7099,12 +7848,65 @@ export class VampireGameEngine {
       };
     }
 
+    const interrogateTarget = this.findNearbyInterrogateTarget();
+    if (interrogateTarget) {
+      return {
+        type: 'interrogate',
+        keyHint: 'G',
+        label: `Interrogar Informante: ${interrogateTarget.name}`,
+        targetName: interrogateTarget.name,
+      };
+    }
+
     if (this.canUsePower('snuffLamp') && this.cooldowns.snuffLamp <= 0) {
       const range = this.hasSkill('ten_3') ? 17 : 14;
-      const nearbyLamp = this.world.lamps.find(
-        (l) => l.isLit && l.position.distanceTo(this.playerPos) <= range,
-      );
-      if (nearbyLamp) {
+      const lookX = -Math.sin(this.camYaw);
+      const lookZ = -Math.cos(this.camYaw);
+
+      let nearestGuardDistSq = Infinity;
+      let hasAimedGuardLantern = false;
+      for (const npc of this.npcs) {
+        if (npc.state === 'drained' || npc.lanternDousedTimer > 0) continue;
+        if (
+          npc.archetype !== 'guard' &&
+          npc.archetype !== 'bodyguard' &&
+          npc.archetype !== 'hunter' &&
+          npc.archetype !== 'cultist'
+        ) {
+          continue;
+        }
+        const d = npc.position.distanceTo(this.playerPos);
+        if (d > range) continue;
+        const dot =
+          d > 0.05
+            ? ((npc.position.x - this.playerPos.x) / d) * lookX + ((npc.position.z - this.playerPos.z) / d) * lookZ
+            : 1;
+        if (dot >= 0.62 && hasLineOfSight(this.playerPos, npc.position, this.world.volumes)) {
+          const dSq = d * d;
+          if (dSq < nearestGuardDistSq) {
+            nearestGuardDistSq = dSq;
+            hasAimedGuardLantern = true;
+          }
+        }
+      }
+
+      let nearestLampDistSq = Infinity;
+      for (const l of this.world.lamps) {
+        if (!l.isLit) continue;
+        const dSq = l.position.distanceToSquared(this.playerPos);
+        if (dSq <= range * range && dSq < nearestLampDistSq) {
+          nearestLampDistSq = dSq;
+        }
+      }
+
+      if (hasAimedGuardLantern && nearestGuardDistSq <= nearestLampDistSq + 12) {
+        return {
+          type: 'snuff',
+          keyHint: formatKeyCodeLabel(this.hotkeys.snuffLamp),
+          label: 'Apagar Lanterna de Patrulha',
+        };
+      }
+      if (nearestLampDistSq <= range * range) {
         return {
           type: 'snuff',
           keyHint: formatKeyCodeLabel(this.hotkeys.snuffLamp),
@@ -7154,6 +7956,9 @@ export class VampireGameEngine {
       alleys: Math.round(this.districtInfamy.alleys),
       avenue: Math.round(this.districtInfamy.avenue),
       cemetery: Math.round(this.districtInfamy.cemetery),
+      noble_quarter: Math.round(this.districtInfamy.noble_quarter),
+      industrial_ruins: Math.round(this.districtInfamy.industrial_ruins),
+      plague_ward: Math.round(this.districtInfamy.plague_ward),
     };
 
     const isFeedActive = this.feedTimer > 0 && this.feedTarget !== null;
@@ -7236,7 +8041,10 @@ export class VampireGameEngine {
       isAstralScout: this.astralActive,
       isAbyssalShroud: this.abyssalShroudTimer > 0,
       isShadowDecoyActive: this.shadowDecoyTimer > 0,
+      isIntelRevealed: this.intelRevealTimer > 0,
       powerRegenRemaining: Math.ceil(this.powerRegenTimer),
+      martialSurgeRemaining: Math.ceil(this.martialSurgeTimer),
+      crimsonScanTarget: this.computeCrimsonScanTarget(),
       isFeeding: isFeedActive,
       feedProgress,
       feedTargetName: isFeedActive && this.feedTarget ? this.feedTarget.name : null,

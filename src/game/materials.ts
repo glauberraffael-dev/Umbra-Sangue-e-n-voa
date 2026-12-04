@@ -63,11 +63,15 @@ export function applyPs2GothicShader(
       vs = vs.replace(
         '#include <project_vertex>',
         `#include <project_vertex>
-        // PS2 Emotion Engine / GTE fixed-point clip-space vertex snap
+        // Jitter de vértices estilo PS1/PS2 GTE (snap de ponto fixo + leve oscilação temporal)
         if (gl_Position.w > 0.01) {
-          vec2 ps2Grid = vec2(360.0, 270.0);
+          float jitterDepth = smoothstep(0.75, 3.2, gl_Position.w);
+          vec2 ps2Grid = mix(vec2(620.0, 440.0), vec2(288.0, 212.0), jitterDepth);
+          float tick = floor(uTime * 18.0);
           vec2 ndc = gl_Position.xy / gl_Position.w;
-          ndc = floor(ndc * ps2Grid + 0.5) / ps2Grid;
+          float microSeed = fract(sin(dot(floor(ndc * 48.0), vec2(12.9898, 78.233)) + tick * 0.37) * 43758.5453);
+          vec2 microJitter = (vec2(microSeed, fract(microSeed * 17.3)) - 0.5) * (0.42 * jitterDepth) / ps2Grid;
+          ndc = floor((ndc + microJitter) * ps2Grid + 0.5) / ps2Grid;
           gl_Position.xy = ndc * gl_Position.w;
         }`,
       );
@@ -132,15 +136,22 @@ export function applyPs2GothicShader(
         float dither = ((ps2Bayer4x4(gl_FragCoord.xy) - 0.5) / 26.0) * shadowDitherWeight;
         gl_FragColor.rgb = clamp(floor((gl_FragColor.rgb + dither) * 31.0 + 0.5) / 31.0, 0.0, 1.0);
 
-        // Crimson Sense spectral predator filter
+        // Filtro espectral do Sentido Carmesim (Visão de Sangue)
         if (uCrimsonSense > 0.01) {
           if (uHasBloodPulse > 0.5) {
-            float pulse = 0.72 + 0.28 * sin(uTime * 5.0);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, uBloodPulseColor * (0.6 + fresnel * 1.4) * pulse, uCrimsonSense * 0.85);
+            float lub = pow(max(0.0, sin(uTime * 3.6)), 6.0);
+            float dub = pow(max(0.0, sin(uTime * 3.6 - 0.55)), 8.0) * 0.65;
+            float pulse = 0.72 + 0.34 * (lub + dub);
+            gl_FragColor.rgb = mix(
+              gl_FragColor.rgb,
+              uBloodPulseColor * (0.48 + fresnel * 1.45) * pulse,
+              uCrimsonSense * 0.84
+            );
           } else {
             float gray = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
-            vec3 coldWorld = vec3(gray * 0.45, gray * 0.52, gray * 0.85);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, coldWorld, uCrimsonSense * 0.72);
+            float darkContrast = pow(clamp(gray * 1.12, 0.0, 1.0), 1.18);
+            vec3 coldWorld = vec3(darkContrast * 0.24, darkContrast * 0.30, darkContrast * 0.56);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, coldWorld, uCrimsonSense * 0.82);
           }
         }
         #include <dithering_fragment>`,
@@ -149,6 +160,119 @@ export function applyPs2GothicShader(
   material.customProgramCacheKey = () =>
     `ps2-gothic-${rimCol.getHexString()}-${rimStrength}-${celBands}-${bloodPulse ? bloodPulse.getHexString() : 'none'}-${windSway ? 'wind' : 'still'}-${vertexJitter ? 'jitter' : 'nojitter'}`;
   return material;
+}
+
+export function createBloodVisionShaderMaterial(
+  sharedUniforms: StylizedShaderUniforms,
+  options: {
+    bloodColor?: number;
+    purity?: number;
+    seed?: number;
+  } = {},
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: sharedUniforms.uTime,
+      uSense: { value: 0.0 },
+      uBloodColor: { value: new THREE.Color(options.bloodColor ?? 0xdc2626) },
+      uPurity: { value: options.purity ?? 0.5 },
+      uHeartRate: { value: 1.15 },
+      uSeed: { value: options.seed ?? 0.0 },
+      uIsMainTarget: { value: 0.0 },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uSense;
+      uniform float uPurity;
+      uniform float uHeartRate;
+      uniform float uSeed;
+
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+      varying vec3 vBodyPos;
+      varying float vHeartWave;
+
+      void main() {
+        float phase = uTime * uHeartRate * 3.14159 + uSeed;
+        float lub = pow(max(0.0, sin(phase)), 6.0);
+        float dub = pow(max(0.0, sin(phase - 0.52)), 8.0) * 0.65;
+        vHeartWave = clamp(lub + dub, 0.0, 1.0);
+
+        vBodyPos = position;
+        // Expansão sutil arterial sincronizada ao batimento cardíaco e pureza
+        float expand = (0.008 + 0.024 * vHeartWave * (0.4 + 0.6 * uPurity)) * uSense;
+        vec3 displaced = position + normal * expand;
+
+        vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
+        vViewPos = mvPos.xyz;
+        vNormalView = normalize(normalMatrix * normal);
+
+        gl_Position = projectionMatrix * mvPos;
+        if (gl_Position.w > 0.01) {
+          vec2 ps2Grid = vec2(420.0, 292.0);
+          vec2 ndc = floor((gl_Position.xy / gl_Position.w) * ps2Grid + 0.5) / ps2Grid;
+          gl_Position.xy = ndc * gl_Position.w;
+        }
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uSense;
+      uniform vec3 uBloodColor;
+      uniform float uPurity;
+      uniform float uHeartRate;
+      uniform float uSeed;
+      uniform float uIsMainTarget;
+
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+      varying vec3 vBodyPos;
+      varying float vHeartWave;
+
+      void main() {
+        if (uSense <= 0.01) discard;
+
+        vec3 N = normalize(vNormalView);
+        vec3 V = normalize(-vViewPos);
+        float ndotv = abs(dot(N, V));
+        float fresnel = pow(1.0 - ndotv, 1.85);
+
+        // Fluxo sanguíneo ascendente pelas artérias (mais nítido e rápido em sangue puro)
+        float angle = atan(vBodyPos.z, vBodyPos.x);
+        float flowSpeed = mix(1.4, 4.6, uPurity) * (0.85 + 0.25 * uHeartRate);
+        float veinWaveA = sin(vBodyPos.y * 17.0 - uTime * flowSpeed + sin(angle * 3.0 + uSeed) * 1.45);
+        float veinWaveB = cos(vBodyPos.y * 9.5 - uTime * (flowSpeed * 0.68) + angle * 2.0);
+        float veinStrands = smoothstep(mix(0.45, 0.12, uPurity), 0.94, veinWaveA * 0.6 + veinWaveB * 0.4);
+
+        // Turvação em sangue impuro (< 0.35): fluxo fragmentado e opaco
+        float impurityNoise = sin(vBodyPos.y * 29.0 + angle * 7.0 + uTime * 2.2);
+        float clarity = mix(0.38 + 0.28 * step(0.0, impurityNoise), 1.0, smoothstep(0.22, 0.72, uPurity));
+
+        // Núcleo cardíaco pulsante na altura do peito (y ~ 1.24)
+        float chestDist = length(vBodyPos - vec3(0.0, 1.24, 0.04));
+        float heartGlow = exp(-chestDist * 5.2) * (0.55 + 0.95 * vHeartWave) * (0.45 + 0.55 * uPurity);
+
+        // Contorno de silhueta + interior venoso translúcido
+        float bodyMask = fresnel * (0.72 + 0.48 * vHeartWave) + veinStrands * 0.44 * clarity + heartGlow * 0.95;
+
+        // Linhas horizontais sutis estilo visor espectral PS2
+        float scanline = 0.84 + 0.16 * sin(gl_FragCoord.y * 1.55);
+
+        vec3 coreColor = mix(uBloodColor, vec3(1.0, 0.86, 0.72), heartGlow * 0.55 + uIsMainTarget * 0.25 * fresnel);
+        float purityBoost = mix(0.42, 1.38, uPurity);
+        float alpha = clamp(bodyMask * uSense * purityBoost * scanline, 0.0, 0.92);
+
+        if (alpha < 0.02) discard;
+        gl_FragColor = vec4(coreColor * (0.75 + 0.75 * uPurity + heartGlow * 0.5), alpha);
+      }
+    `,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.FrontSide,
+    toneMapped: false,
+  });
 }
 
 export interface GothicMaterialLibrary {

@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { applyPs2GothicShader, type GothicMaterialLibrary, type StylizedShaderUniforms } from './materials';
+import {
+  applyPs2GothicShader,
+  createBloodVisionShaderMaterial,
+  type GothicMaterialLibrary,
+  type StylizedShaderUniforms,
+} from './materials';
 import type { GothicTextures } from './textures';
 import type { NpcArchetype } from './types';
 
@@ -548,11 +553,17 @@ export interface NpcModelRig {
   leftArm: THREE.Group;
   rightArm: THREE.Group;
   lanternMat?: THREE.MeshBasicMaterial;
+  lanternBeamMesh?: THREE.Mesh;
+  lanternBeamMat?: THREE.MeshBasicMaterial;
+  lanternPoolMesh?: THREE.Mesh;
+  lanternPoolMat?: THREE.MeshBasicMaterial;
   visionCone?: THREE.Mesh;
   visionConeGeo?: THREE.BufferGeometry;
   visionConeMat?: THREE.MeshBasicMaterial;
-  crimsonPulseMesh: THREE.Mesh;
-  crimsonPulseMat: THREE.MeshBasicMaterial;
+  bloodVisionGroup: THREE.Group;
+  bloodVisionHeart: THREE.Mesh;
+  bloodVisionHeartMat: THREE.MeshBasicMaterial;
+  bloodVisionMat: THREE.ShaderMaterial;
   alertSpriteMesh: THREE.Mesh;
   alertMat: THREE.MeshBasicMaterial;
   hpBarGroup: THREE.Group;
@@ -589,6 +600,7 @@ export function createNpcModel(
   const isBodyguard = archetype === 'bodyguard';
   const isHunter = archetype === 'hunter';
   const isCultist = archetype === 'cultist';
+  const isInformant = archetype === 'informant';
   const isBeggarRole = archetype === 'beggar' || name === 'Mendigo das Ruas';
   const isInquisitor = name === 'Inquisidor de Prata';
   const isSentinel = name === 'Sentinela Sacra';
@@ -602,6 +614,8 @@ export function createNpcModel(
     ? 0xff1144
     : archetype === 'noble'
     ? 0xff2b55
+    : isInformant
+    ? 0x38bdf8
     : isHunter
     ? 0xfb923c
     : isCultist
@@ -624,6 +638,8 @@ export function createNpcModel(
     ? 0x1b1526
     : isBaron
     ? 0x3b1222
+    : isInformant
+    ? 0x1d2b32
     : isHunter
     ? 0x221a24
     : isBodyguard
@@ -656,6 +672,8 @@ export function createNpcModel(
     ? 0xc83e4d
     : isBaron
     ? 0xd4a348
+    : isInformant
+    ? 0xd97706
     : isHunter
     ? 0xe2e8f0
     : isBodyguard
@@ -681,11 +699,11 @@ export function createNpcModel(
   const coatMat = applyPs2GothicShader(
     new THREE.MeshStandardMaterial({
       color: coatColor,
-      roughness: archetype === 'noble' ? 0.56 : isCultist || isHunter ? 0.68 : 0.86,
+      roughness: archetype === 'noble' ? 0.56 : isCultist || isHunter || isInformant ? 0.68 : 0.86,
       metalness: hasGuardGear ? 0.24 : 0.05,
     }),
     sharedUniforms,
-    { rimColor: isCultist ? 0xa855f7 : isHunter ? 0xfb923c : isBodyguard ? 0xf87171 : 0x6b82b8, rimStrength: 0.28, celBands: 3.0, bloodPulseColor: pulseColor },
+    { rimColor: isCultist ? 0xa855f7 : isInformant ? 0x38bdf8 : isHunter ? 0xfb923c : isBodyguard ? 0xf87171 : 0x6b82b8, rimStrength: 0.28, celBands: 3.0, bloodPulseColor: pulseColor },
   );
 
   const coatSwayMat = applyPs2GothicShader(
@@ -935,6 +953,24 @@ export function createNpcModel(
     const apron = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.28, 0.68, 7, 1, true, -0.55, 1.1), trimMat);
     apron.position.set(0, 1.04, 0.02);
     bodyGroup.add(apron);
+  } else if (isInformant) {
+    // Informant Victorian spy trenchcoat with upturned collar, amber scarf & shoulder strap
+    const coatSkirtGeo = new THREE.CylinderGeometry(0.21, 0.31, 0.64, 7, 3, true, Math.PI * 0.14, Math.PI * 1.72);
+    coatSkirtGeo.translate(0, -0.32, 0);
+    const coatSkirt = new THREE.Mesh(coatSkirtGeo, coatSwayMat);
+    coatSkirt.position.y = 0.96;
+    const spyCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.2, 0.19, 0.18, 7, 1, true, Math.PI * 0.22, Math.PI * 1.56),
+      coatMat,
+    );
+    spyCollar.position.set(0, 1.58, -0.02);
+    const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.036, 5, 8), trimMat);
+    scarf.rotation.x = Math.PI / 2;
+    scarf.position.y = 1.53;
+    const strap = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.235, 0.055, 7), darkBootMat);
+    strap.position.set(0, 1.24, 0);
+    strap.rotation.z = -0.58;
+    bodyGroup.add(coatSkirt, spyCollar, scarf, strap);
   } else {
     // Citizen layered Victorian waistcoat + short coat tail
     const vest = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.3, 2, 7), trimMat);
@@ -1093,6 +1129,22 @@ export function createNpcModel(
     peak.position.set(0, 1.8, 0.16);
     peak.rotation.x = 0.24;
     bodyGroup.add(hood, peak);
+  } else if (isInformant) {
+    // Informant rounded Victorian bowler/derby hat (chapéu-coco) + front brim + cyan spy eyepiece
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.27, 0.03, 8), coatMat);
+    brim.position.set(0, 1.83, 0.02);
+    brim.rotation.x = 0.08;
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.19, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.56), coatMat);
+    dome.position.y = 1.84;
+    const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(0.192, 0.194, 0.045, 8), trimMat);
+    hatBand.position.y = 1.86;
+    const lensMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, toneMapped: false });
+    const spyGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.06, 6), trimMat);
+    spyGlass.rotation.x = Math.PI / 2;
+    spyGlass.position.set(0.06, 1.74, 0.17);
+    const spyLens = new THREE.Mesh(new THREE.CircleGeometry(0.028, 6), lensMat);
+    spyLens.position.set(0.06, 1.74, 0.205);
+    bodyGroup.add(brim, dome, hatBand, spyGlass, spyLens);
   } else {
     // Citizen Victorian peaked cap (quepe com pala frontal)
     const capCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.2, 0.14, 7), coatMat);
@@ -1137,6 +1189,10 @@ export function createNpcModel(
   rightArm.add(armMesh, rightCuff, rightHand);
 
   let lanternMat: THREE.MeshBasicMaterial | undefined;
+  let lanternBeamMesh: THREE.Mesh | undefined;
+  let lanternBeamMat: THREE.MeshBasicMaterial | undefined;
+  let lanternPoolMesh: THREE.Mesh | undefined;
+  let lanternPoolMat: THREE.MeshBasicMaterial | undefined;
   let visionCone: THREE.Mesh | undefined;
   let visionConeGeo: THREE.BufferGeometry | undefined;
   let visionConeMat: THREE.MeshBasicMaterial | undefined;
@@ -1164,13 +1220,45 @@ export function createNpcModel(
       blade.rotation.x = 0.2;
       rightArm.add(staff, blade);
     }
+    const baseLanternColor = isHunter ? 0xff7b29 : isBodyguard ? 0xf87171 : isInquisitor ? 0xfde68a : 0xffb347;
     lanternMat = new THREE.MeshBasicMaterial({
-      color: isHunter ? 0xff7b29 : isBodyguard ? 0xf87171 : isInquisitor ? 0xfde68a : 0xffb347,
+      color: baseLanternColor,
       toneMapped: false,
     });
-    const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.14), lanternMat);
+    const lanternFrame = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.24, 0.17), darkBootMat);
+    lanternFrame.position.set(-0.14, -0.62, 0.24);
+    const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.18, 0.13), lanternMat);
     lantern.position.set(-0.14, -0.62, 0.24);
-    leftArm.add(lantern);
+
+    // Volumetric downward/forward lantern light beam attached to guard's lantern hand
+    lanternBeamMat = new THREE.MeshBasicMaterial({
+      color: baseLanternColor,
+      transparent: true,
+      opacity: 0.11,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const beamGeo = new THREE.CylinderGeometry(0.08, 0.95, 2.2, 8, 1, true);
+    beamGeo.translate(0, -1.1, 0);
+    lanternBeamMesh = new THREE.Mesh(beamGeo, lanternBeamMat);
+    lanternBeamMesh.position.set(-0.14, -0.66, 0.26);
+    lanternBeamMesh.rotation.x = 0.56;
+    leftArm.add(lanternFrame, lantern, lanternBeamMesh);
+
+    // Soft additive ground pool decal projecting in front of the guard's lantern (zero extra PointLights)
+    lanternPoolMat = new THREE.MeshBasicMaterial({
+      map: textures.contactShadowMap,
+      color: baseLanternColor,
+      transparent: true,
+      opacity: 0.32,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    lanternPoolMesh = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 5.2), lanternPoolMat);
+    lanternPoolMesh.rotation.x = -Math.PI / 2;
+    lanternPoolMesh.position.set(-0.32, 0.035, 2.25);
+    root.add(lanternPoolMesh);
   } else if (isCultist) {
     // Handheld occult/alchemical lantern in leftArm + swinging censer in rightArm
     const isApothecary = name === 'Boticário';
@@ -1193,7 +1281,25 @@ export function createNpcModel(
     );
     censer.position.set(0, -0.92, 0.16);
     rightArm.add(chain, censer);
+  } else if (isInformant) {
+    // Rolled street ledger in left hand + brass pocket whistle/spyglass in right hand
+    const parchmentMat = new THREE.MeshStandardMaterial({ color: 0xd6c7a9, roughness: 0.85 });
+    const ledger = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.045), parchmentMat);
+    ledger.position.set(-0.02, -0.56, 0.12);
+    ledger.rotation.x = -0.35;
+    leftArm.add(ledger);
+
+    const whistle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.028, 0.12, 6), trimMat);
+    whistle.position.set(0, -0.56, 0.12);
+    whistle.rotation.x = Math.PI / 2.2;
+    rightArm.add(whistle);
   } else if (archetype === 'noble') {
+    // Golden pocket watch in left hand for "desavisado" inspection pauses
+    const watch = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.02, 7), trimMat);
+    watch.rotation.x = Math.PI / 2;
+    watch.position.set(0, -0.57, 0.11);
+    leftArm.add(watch);
+
     if (isCountess) {
       const fan = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.24, 5), trimMat);
       fan.position.set(0, -0.58, 0.16);
@@ -1304,23 +1410,54 @@ export function createNpcModel(
   hpBarGroup.add(hpBg, hpBarFill);
   root.add(hpBarGroup);
 
-  // Through-wall crimson heartbeat pulse aura for Sentido Carmesim (Auspícios)
-  const crimsonPulseMat = new THREE.MeshBasicMaterial({
-    color: archetype === 'noble' ? 0xff2b55 : hasGuardGear ? 0xf59e0b : 0xdc2626,
+  // Shader X-Ray de Visão de Sangue (Sentido Carmesim): silhueta completa + fluxo arterial através de paredes
+  const bloodVisionMat = createBloodVisionShaderMaterial(sharedUniforms, {
+    bloodColor: pulseColor,
+    purity: archetype === 'noble' ? 0.92 : isCultist ? 0.8 : hasGuardGear ? 0.68 : isInformant ? 0.64 : isBeggarRole ? 0.2 : 0.48,
+    seed: (name.length * 1.37 + (isPatriarch ? 2.1 : 0)) % 6.28,
+  });
+
+  const bloodVisionGroup = new THREE.Group();
+  const xrayTorsoGeo = new THREE.CapsuleGeometry(torsoRadius * 1.06, 0.48, 2, 7);
+  xrayTorsoGeo.scale(1.0, 1.0, 0.88);
+  xrayTorsoGeo.translate(0, 1.18, 0);
+  const xrayTorso = new THREE.Mesh(xrayTorsoGeo, bloodVisionMat);
+  xrayTorso.renderOrder = 5;
+
+  const xrayHeadGeo = new THREE.OctahedronGeometry(0.18, 1);
+  xrayHeadGeo.translate(0, 1.72, isBeggarRole ? 0.08 : 0);
+  const xrayHead = new THREE.Mesh(xrayHeadGeo, bloodVisionMat);
+  xrayHead.renderOrder = 5;
+
+  const xrayLegLGeo = new THREE.CapsuleGeometry(0.088, 0.48, 2, 6);
+  xrayLegLGeo.translate(-0.125, 0.5, 0);
+  const xrayLegL = new THREE.Mesh(xrayLegLGeo, bloodVisionMat);
+  xrayLegL.renderOrder = 5;
+
+  const xrayLegRGeo = new THREE.CapsuleGeometry(0.088, 0.48, 2, 6);
+  xrayLegRGeo.translate(0.125, 0.5, 0);
+  const xrayLegR = new THREE.Mesh(xrayLegRGeo, bloodVisionMat);
+  xrayLegR.renderOrder = 5;
+
+  const bloodVisionHeartMat = new THREE.MeshBasicMaterial({
+    color: pulseColor,
     transparent: true,
     opacity: 0,
     depthTest: false,
     depthWrite: false,
+    blending: THREE.AdditiveBlending,
     toneMapped: false,
   });
-  const crimsonPulseMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.28, 0.34, 1.36, 7),
-    crimsonPulseMat,
+  const bloodVisionHeart = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.09, 0),
+    bloodVisionHeartMat,
   );
-  crimsonPulseMesh.position.y = 1.1;
-  crimsonPulseMesh.renderOrder = 4;
-  crimsonPulseMesh.visible = false;
-  bodyGroup.add(crimsonPulseMesh);
+  bloodVisionHeart.position.set(0, 1.24, 0.04);
+  bloodVisionHeart.renderOrder = 6;
+
+  bloodVisionGroup.add(xrayTorso, xrayHead, xrayLegL, xrayLegR, bloodVisionHeart);
+  bloodVisionGroup.visible = false;
+  bodyGroup.add(bloodVisionGroup);
 
   return {
     root,
@@ -1330,11 +1467,17 @@ export function createNpcModel(
     leftArm,
     rightArm,
     lanternMat,
+    lanternBeamMesh,
+    lanternBeamMat,
+    lanternPoolMesh,
+    lanternPoolMat,
     visionCone,
     visionConeGeo,
     visionConeMat,
-    crimsonPulseMesh,
-    crimsonPulseMat,
+    bloodVisionGroup,
+    bloodVisionHeart,
+    bloodVisionHeartMat,
+    bloodVisionMat,
     alertSpriteMesh,
     alertMat,
     hpBarGroup,
@@ -1510,11 +1653,12 @@ export interface StreetLampInstance {
   id: number;
   group: THREE.Group;
   position: THREE.Vector3;
-  pointLight: THREE.PointLight;
+  pointLight: THREE.PointLight | null;
   flameMesh: THREE.Mesh;
   poolMesh: THREE.Mesh;
   lightConeMesh: THREE.Mesh;
   isLit: boolean;
+  permanentlyBroken: boolean;
   extinguishTimer: number;
 }
 
@@ -1524,21 +1668,31 @@ export function createStreetLamp(
   z: number,
   mats: GothicMaterialLibrary,
   textures: GothicTextures,
+  opts: { broken?: boolean } = {},
 ): StreetLampInstance {
+  const broken = Boolean(opts.broken);
   const group = new THREE.Group();
   group.position.set(x, 0, z);
+  if (broken) {
+    // Poste inclinado/quebrado para áreas abandonadas
+    group.rotation.z = (id % 2 === 0 ? 1 : -1) * 0.085;
+    group.rotation.x = 0.04;
+  }
 
-  // Stepped iron base + fluted pole + lantern cage
+  // Base em ferro batido, haste e gaiola do lampião
   const base = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 0.55, 6), mats.iron);
   base.position.y = 0.275;
   base.castShadow = true;
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.13, 4.1, 6), mats.iron);
   pole.position.y = 2.55;
   pole.castShadow = true;
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.14, 0.2, 6), mats.brass);
+  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.14, 0.2, 6), broken ? mats.iron : mats.brass);
   collar.position.y = 4.6;
   const cap = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.45, 6), mats.iron);
-  cap.position.y = 5.25;
+  cap.position.y = broken ? 5.15 : 5.25;
+  if (broken) {
+    cap.rotation.z = 0.24;
+  }
 
   const flameMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color(2.15, 1.32, 0.42),
@@ -1546,14 +1700,14 @@ export function createStreetLamp(
   });
   const flameMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.2, 0), flameMat);
   flameMesh.position.y = 4.86;
+  flameMesh.visible = !broken;
 
-  // Warm volumetric light cone with soft vertical vertex-color attenuation
+  // Cone volumétrico suave com atenuação vertical por vertex-colors
   const coneGeo = new THREE.CylinderGeometry(0.35, 3.85, 4.85, 14, 1, true);
   const conePos = coneGeo.attributes.position as THREE.BufferAttribute;
   const coneColors = new Float32Array(conePos.count * 3);
   for (let i = 0; i < conePos.count; i++) {
     const vy = conePos.getY(i);
-    // Top vertices (+2.425) glow warmer; bottom ground vertices (-2.425) attenuate smoothly to zero
     const tTop = THREE.MathUtils.clamp((vy + 2.425) / 4.85, 0, 1);
     const atten = Math.pow(tTop, 1.85);
     coneColors[i * 3] = 1.0 * atten;
@@ -1571,8 +1725,8 @@ export function createStreetLamp(
   });
   const lightConeMesh = new THREE.Mesh(coneGeo, lightConeMat);
   lightConeMesh.position.y = 2.45;
+  lightConeMesh.visible = !broken;
 
-  // Ground light pool
   const poolMat = new THREE.MeshBasicMaterial({
     map: textures.lampPoolMap,
     transparent: true,
@@ -1582,21 +1736,20 @@ export function createStreetLamp(
   const poolMesh = new THREE.Mesh(new THREE.PlaneGeometry(15.5, 15.5), poolMat);
   poolMesh.rotation.x = -Math.PI / 2;
   poolMesh.position.y = 0.03;
+  poolMesh.visible = !broken;
 
-  const pointLight = new THREE.PointLight(0xff9436, 36, 19.0, 1.85);
-  pointLight.position.set(0, 4.8, 0);
-
-  group.add(base, pole, collar, cap, flameMesh, lightConeMesh, poolMesh, pointLight);
+  group.add(base, pole, collar, cap, flameMesh, lightConeMesh, poolMesh);
 
   return {
     id,
     group,
     position: new THREE.Vector3(x, 0, z),
-    pointLight,
+    pointLight: null,
     flameMesh,
     poolMesh,
     lightConeMesh,
-    isLit: true,
+    isLit: !broken,
+    permanentlyBroken: broken,
     extinguishTimer: 0,
   };
 }
@@ -2886,4 +3039,147 @@ export function createThresholdBollards(
 
   return group;
 }
+
+export function createAbandonedBuilding(
+  width: number,
+  height: number,
+  depth: number,
+  mats: GothicMaterialLibrary,
+  opts: {
+    variant?: 'ruined_factory' | 'sanatorium' | 'shack' | 'abbey_ruin';
+    brick?: boolean;
+  } = {},
+): THREE.Group {
+  const variant = opts.variant ?? 'ruined_factory';
+  const group = new THREE.Group();
+  const wallMat =
+    variant === 'abbey_ruin'
+      ? mats.darkStone
+      : opts.brick ?? variant === 'ruined_factory'
+      ? mats.brick
+      : mats.stone;
+
+  // Base de pedra escurecida e desgastada
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(width + 0.4, 0.6, depth + 0.4), mats.darkStone);
+  plinth.position.y = 0.3;
+  plinth.castShadow = true;
+  plinth.receiveShadow = true;
+  group.add(plinth);
+
+  const groundH = Math.min(3.4, height * 0.42);
+  const groundBody = new THREE.Mesh(new THREE.BoxGeometry(width, groundH, depth), mats.darkStone);
+  groundBody.position.y = 0.6 + groundH / 2;
+  groundBody.castShadow = true;
+  groundBody.receiveShadow = true;
+  group.add(groundBody);
+
+  // Parte superior ligeiramente desnivelada ou em ruína parcial
+  const upperH = Math.max(2.2, height - groundH);
+  const upperBody = new THREE.Mesh(new THREE.BoxGeometry(width - 0.16, upperH, depth - 0.16), wallMat);
+  upperBody.position.y = 0.6 + groundH + upperH / 2;
+  upperBody.castShadow = true;
+  upperBody.receiveShadow = true;
+  group.add(upperBody);
+
+  // Cornija quebrada no topo + caibros expostos escuros
+  const topY = 0.6 + groundH + upperH;
+  const cornice = new THREE.Mesh(new THREE.BoxGeometry(width * 0.62, 0.32, depth + 0.36), mats.darkStone);
+  cornice.position.set(-width * 0.18, topY, 0);
+  cornice.castShadow = true;
+  group.add(cornice);
+
+  const rafterCount = Math.max(2, Math.floor(width / 2.6));
+  for (let i = 0; i < rafterCount; i++) {
+    const rx = -width * 0.38 + (i / Math.max(1, rafterCount - 1)) * (width * 0.76);
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.22, depth + 0.5), mats.wood);
+    beam.position.set(rx, topY + 0.14, 0);
+    beam.rotation.z = ((i % 2 === 0 ? 1 : -1) * 0.08);
+    beam.rotation.x = i % 3 === 0 ? 0.05 : -0.04;
+    group.add(beam);
+  }
+
+  // Janelas escuras tapadas com tábuas em X (sem luz interna)
+  const cols = Math.max(1, Math.floor((width - 1.6) / 3.0));
+  const rows = variant === 'shack' ? 1 : Math.max(1, Math.floor((upperH - 0.6) / 3.2));
+  const holeGeo = new THREE.BoxGeometry(1.15, 1.85, 0.14);
+  const plankGeo = new THREE.BoxGeometry(1.42, 0.18, 0.09);
+
+  for (let r = 0; r < rows; r++) {
+    const wy = variant === 'shack' ? 2.1 : 0.6 + groundH + 1.5 + r * 3.0;
+    for (let c = 0; c < cols; c++) {
+      const wx = -((cols - 1) * 2.7) / 2 + c * 2.7;
+      for (const side of [1, -1]) {
+        const recess = new THREE.Mesh(holeGeo, mats.iron);
+        recess.position.set(wx, wy, side * (depth / 2 - 0.02));
+        group.add(recess);
+
+        const p1 = new THREE.Mesh(plankGeo, mats.wood);
+        p1.position.set(wx, wy + 0.18, side * (depth / 2 + 0.06));
+        p1.rotation.z = 0.28;
+        const p2 = new THREE.Mesh(plankGeo, mats.wood);
+        p2.position.set(wx, wy - 0.22, side * (depth / 2 + 0.08));
+        p2.rotation.z = -0.22;
+        group.add(p1, p2);
+      }
+    }
+  }
+
+  // Porta lacrada com tábuas na fachada +Z
+  const doorRecess = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.5, 0.18), mats.iron);
+  doorRecess.position.set(0, 0.6 + 1.25, depth / 2 - 0.02);
+  group.add(doorRecess);
+  [-0.5, 0.08, 0.65].forEach((dy, idx) => {
+    const board = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.22, 0.1), mats.wood);
+    board.position.set(0, 1.55 + dy, depth / 2 + 0.09);
+    board.rotation.z = idx === 1 ? -0.14 : 0.09;
+    group.add(board);
+  });
+
+  // Detalhes específicos por tipo de ruína
+  if (variant === 'ruined_factory') {
+    // Chaminé industrial enferrujada e tubulação lateral
+    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.56, 4.4, 7), mats.iron);
+    stack.position.set(width * 0.28, topY + 2.0, -depth * 0.2);
+    stack.rotation.z = 0.05;
+    stack.castShadow = true;
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, height * 0.82, 6), mats.iron);
+    pipe.position.set(-width / 2 - 0.14, height * 0.45, 0);
+    group.add(stack, pipe);
+  } else if (variant === 'sanatorium') {
+    // Ala superior parcialmente desabada com frontão sombrio
+    const gable = new THREE.Mesh(new THREE.ConeGeometry(Math.max(width, depth) * 0.42, 2.4, 4), mats.roof);
+    gable.position.set(-width * 0.18, topY + 1.15, 0);
+    gable.rotation.y = Math.PI / 4;
+    gable.castShadow = true;
+    const vent = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.1, 1.8), mats.darkStone);
+    vent.position.set(width * 0.24, topY + 0.55, 0);
+    group.add(gable, vent);
+  } else if (variant === 'abbey_ruin') {
+    // Torres quebradas sem teto completo
+    const brokenSpire = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.8, 2.2), mats.darkStone);
+    brokenSpire.position.set(-width * 0.3, topY + 1.3, -depth * 0.22);
+    brokenSpire.castShadow = true;
+    const archCrest = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.7, 1.8), mats.stone);
+    archCrest.position.set(width * 0.28, topY + 0.8, depth * 0.22);
+    group.add(brokenSpire, archCrest);
+  } else {
+    // Telhado inclinado precário de cortiço/casebre
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(width + 0.3, 0.28, depth + 0.3), mats.roof);
+    roof.position.set(0, topY + 0.25, 0);
+    roof.rotation.z = 0.14;
+    roof.castShadow = true;
+    group.add(roof);
+  }
+
+  // Entulho de alvenaria caída junto à base
+  [-1, 1].forEach((side, idx) => {
+    const rubble = new THREE.Mesh(new THREE.DodecahedronGeometry(0.55 + idx * 0.12, 0), mats.darkStone);
+    rubble.position.set(side * (width * 0.34), 0.32, depth / 2 + 0.42);
+    rubble.scale.set(1.2, 0.65, 1.0);
+    group.add(rubble);
+  });
+
+  return group;
+}
+
 

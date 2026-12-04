@@ -291,6 +291,22 @@ export function GameHud({
                     +{hud.powerRegenRemaining}s Poder
                   </span>
                 )}
+                {hud.isIntelRevealed && (
+                  <span
+                    className="text-[9px] px-1 border border-[#0ea5e9]/60 bg-[#082230]/85 text-[#7dd3fc]"
+                    title="Informação extraída de informante: alvos próximos revelados através das paredes"
+                  >
+                    Rede
+                  </span>
+                )}
+                {hud.martialSurgeRemaining > 0 && (
+                  <span
+                    className="text-[9px] px-1 border border-[#f97316]/70 bg-[#2c1005]/88 text-[#fdba74] tabular-nums"
+                    title="Frenesi Marcial ativo: velocidade +12% e ataque de garras acelerado"
+                  >
+                    +{hud.martialSurgeRemaining}s Frenesi
+                  </span>
+                )}
               </div>
               <span className={`tabular-nums ${deepShadow ? 'text-white font-semibold' : 'text-[#d4cfc7]'}`}>
                 {hud.blood}
@@ -612,7 +628,7 @@ export function GameHud({
         </div>
       </div>
 
-      {/* Center Status Banner (subtle, non-blocking) */}
+      {/* Center Status Banner & Crimson Sense Blood-Flow Scanner (subtle, non-blocking) */}
       <div className="relative flex flex-col items-center justify-center gap-2 my-auto pointer-events-none">
         {hud.statusBanner && (
           <div
@@ -623,6 +639,111 @@ export function GameHud({
             }`}
           >
             {hud.statusBanner}
+          </div>
+        )}
+
+        {hud.isCrimsonSense && !hud.isFeeding && (
+          <div className="flex flex-col items-center gap-2">
+            {/* Subtle PS2 Crimson Crosshair */}
+            <svg viewBox="0 0 28 28" className="w-6 h-6 opacity-80" aria-hidden="true">
+              <circle
+                cx="14"
+                cy="14"
+                r="8.5"
+                fill="none"
+                stroke={hud.crimsonScanTarget ? hud.crimsonScanTarget.cssColor : '#dc2626'}
+                strokeWidth="1.2"
+                strokeDasharray="3 3"
+              />
+              <path
+                d="M14 2V6M14 22V26M2 14H6M22 14H26"
+                stroke={hud.crimsonScanTarget ? hud.crimsonScanTarget.cssColor : '#f87171'}
+                strokeWidth="1.2"
+              />
+              <circle
+                cx="14"
+                cy="14"
+                r="1.4"
+                fill={hud.crimsonScanTarget ? hud.crimsonScanTarget.cssColor : '#f87171'}
+              />
+            </svg>
+
+            {hud.crimsonScanTarget && (
+              <div className="w-64 md:w-72 px-3 py-2 border border-[#7f1d1d]/90 bg-[#07050c]/92 text-[#f1e9e9] shadow-[0_6px_20px_rgba(0,0,0,0.85)]">
+                <div className="flex items-center justify-between gap-2 text-[9px] uppercase tracking-[0.14em] mb-1">
+                  <span className="text-[#fca5a5] font-semibold">Visão de Sangue</span>
+                  <div className="flex items-center gap-1.5 tabular-nums">
+                    {hud.crimsonScanTarget.isBehindWall && (
+                      <span className="px-1 border border-[#7c3aed]/70 bg-[#1a0d2e]/85 text-[#ddd6fe]">
+                        Atrás de Parede
+                      </span>
+                    )}
+                    <span className="text-[#cbd5e1]">{hud.crimsonScanTarget.distance}m</span>
+                  </div>
+                </div>
+
+                <div className="flex items-baseline justify-between gap-2 mb-1">
+                  <span className="text-xs font-gothic text-white truncate">
+                    {hud.crimsonScanTarget.name}
+                  </span>
+                  {hud.crimsonScanTarget.isMainTarget && (
+                    <span className="text-[9px] uppercase tracking-wider text-[#fbbf24] shrink-0">
+                      Alvo Principal
+                    </span>
+                  )}
+                </div>
+
+                {/* Blood Type & Purity Flow Meter */}
+                <div className="flex items-center justify-between gap-2 text-[10px] mb-1">
+                  <span
+                    className="px-1.5 py-0.5 border font-semibold uppercase tracking-wider"
+                    style={{
+                      color: hud.crimsonScanTarget.cssColor,
+                      borderColor: `${hud.crimsonScanTarget.cssColor}88`,
+                      backgroundColor: 'rgba(12, 8, 18, 0.9)',
+                    }}
+                  >
+                    {hud.crimsonScanTarget.bloodTypeLabel}
+                  </span>
+                  <span className="tabular-nums text-[#e2e8f0]">
+                    Pureza{' '}
+                    <strong style={{ color: hud.crimsonScanTarget.cssColor }}>
+                      {hud.crimsonScanTarget.bloodPurity}%
+                    </strong>{' '}
+                    <span className="text-[#94a3b8]">({hud.crimsonScanTarget.purityTier})</span>
+                  </span>
+                </div>
+
+                <div className="h-1.5 bg-[#120b16] border border-[#3a1d28] overflow-hidden mb-1.5">
+                  <div
+                    className="h-full transition-all duration-150"
+                    style={{
+                      width: `${Math.max(4, Math.min(100, hud.crimsonScanTarget.bloodPurity))}%`,
+                      backgroundColor: hud.crimsonScanTarget.cssColor,
+                    }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[9px] text-[#cbd5e1]">
+                  <span className="truncate text-[#e2e8f0]">{hud.crimsonScanTarget.selectiveTip}</span>
+                  <span
+                    className={`shrink-0 uppercase tracking-wider ${
+                      hud.crimsonScanTarget.stateLabel === 'Em Alerta'
+                        ? 'text-[#ef4444] font-semibold'
+                        : hud.crimsonScanTarget.stateLabel === 'Em Fuga'
+                        ? 'text-[#f97316]'
+                        : hud.crimsonScanTarget.stateLabel === 'Investigando'
+                        ? 'text-[#fbbf24]'
+                        : hud.crimsonScanTarget.isUnwary
+                        ? 'text-[#93c5fd]'
+                        : 'text-[#86efac]'
+                    }`}
+                  >
+                    {hud.crimsonScanTarget.stateLabel}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -675,16 +796,35 @@ export function GameHud({
 
         {hud.contextPrompt && (
           <div
-            className={`px-3.5 py-1 border text-xs uppercase tracking-[0.14em] flex items-center gap-2 shadow-md ${
-              deepShadow
+            className={`px-3.5 py-1 border text-xs uppercase tracking-[0.14em] flex flex-wrap items-center justify-center gap-2 shadow-md ${
+              hud.contextPrompt.type === 'interrogate'
+                ? 'bg-[#06131c]/96 border-[#0284c7] text-[#e0f2fe] shadow-[0_0_0_1px_rgba(56,189,248,0.32)]'
+                : deepShadow
                 ? 'bg-[#03050b]/98 border-[#ef4444] text-white shadow-[0_0_0_1px_rgba(248,113,113,0.4)]'
                 : 'bg-[#090b14]/95 border-[#b91c1c] text-[#fde8e8]'
             }`}
           >
-            <span className="px-1.5 py-0.5 bg-[#b91c1c] text-white font-bold text-[11px]">
+            <span
+              className={`px-1.5 py-0.5 text-white font-bold text-[11px] ${
+                hud.contextPrompt.type === 'interrogate' ? 'bg-[#0284c7]' : 'bg-[#b91c1c]'
+              }`}
+            >
               {hud.contextPrompt.keyHint}
             </span>
             <span>{hud.contextPrompt.label}</span>
+            {hud.contextPrompt.bloodTypeLabel && typeof hud.contextPrompt.bloodPurity === 'number' && (
+              <span
+                className="px-1.5 py-0.5 border text-[10px] tabular-nums"
+                style={{
+                  color: hud.contextPrompt.bloodColor ?? '#fca5a5',
+                  borderColor: `${hud.contextPrompt.bloodColor ?? '#ef4444'}88`,
+                  backgroundColor: 'rgba(10, 6, 14, 0.9)',
+                }}
+              >
+                {hud.contextPrompt.bloodTypeLabel} · {hud.contextPrompt.bloodPurity}%{' '}
+                {hud.contextPrompt.purityTier ? `(${hud.contextPrompt.purityTier})` : ''}
+              </span>
+            )}
           </div>
         )}
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { GothicMaterialLibrary } from './materials';
 import {
+  createAbandonedBuilding,
   createAlarmBell,
   createAlleyClutterCluster,
   createBloodAltar,
@@ -171,7 +172,7 @@ export function buildGothicCity(
     for (let i = 0; i < posAttr.count; i++) {
       const worldX = cx + posAttr.getX(i);
       const worldZ = cz - posAttr.getY(i); // rotated -PI/2 around X later
-      uvAttr.setXY(i, (worldX + 190) / 380, (190 - worldZ) / 380);
+      uvAttr.setXY(i, (worldX + 220) / 440, (220 - worldZ) / 440);
     }
     uvAttr.needsUpdate = true;
     const strip = new THREE.Mesh(geo, mats.cobble);
@@ -181,17 +182,17 @@ export function buildGothicCity(
     scene.add(strip);
   };
 
-  addGroundStrip(-190, 19, -190, 190, 30, 56);
-  addGroundStrip(25, 190, -190, 190, 26, 56);
-  addGroundStrip(19, 25, -190, -51, 2, 22);
-  addGroundStrip(19, 25, -34, 190, 2, 34);
+  addGroundStrip(-220, 19, -220, 220, 34, 62);
+  addGroundStrip(25, 220, -220, 220, 30, 62);
+  addGroundStrip(19, 25, -220, -51, 2, 26);
+  addGroundStrip(19, 25, -34, 220, 2, 38);
 
   // Moon disc high in northern sky
   const moonMesh = new THREE.Mesh(
-    new THREE.CircleGeometry(17, 16),
+    new THREE.CircleGeometry(19, 16),
     new THREE.MeshBasicMaterial({ color: 0xdbeafe, fog: false }),
   );
-  moonMesh.position.set(-64, 102, -148);
+  moonMesh.position.set(-82, 118, -178);
   moonMesh.lookAt(0, 0, 0);
   scene.add(moonMesh);
 
@@ -1385,58 +1386,21 @@ export function buildGothicCity(
   });
 
   // =========================================================================
-  // PERIMETER CLIFFS, DEAD TREES & IRON FENCING
+  // CEMETERY & MANOR INTERIOR TREES (outer perimeter shifted to ±126..158)
   // =========================================================================
-  const perimeterTrees: Array<[number, number]> = [];
-  for (let i = 0; i < 60; i++) {
-    const angle = (i / 60) * Math.PI * 2;
-    const rad = 96 + (i % 4) * 7;
-    perimeterTrees.push([Math.cos(angle) * rad, Math.sin(angle) * rad]);
-  }
-  // Cemetery & Manor interior twisted trees (kept clear of walk lanes)
-  perimeterTrees.push([38, -2], [51, 22], [37, 29], [58, 39], [68, -22], [68, 30]);
-  perimeterTrees.forEach(([tx, tz], idx) => {
+  const interiorTrees: Array<[number, number]> = [
+    [38, -2],
+    [51, 22],
+    [37, 29],
+    [58, 39],
+    [68, -22],
+    [68, 30],
+  ];
+  interiorTrees.forEach(([tx, tz], idx) => {
     const tree = createDeadTree(mats, idx + 1);
     tree.position.set(tx, 0, tz);
     scene.add(tree);
   });
-
-  const rockGeo = new THREE.DodecahedronGeometry(7.2, 0);
-  const rockInst = new THREE.InstancedMesh(rockGeo, mats.darkStone, 44);
-  const dummy = new THREE.Object3D();
-  for (let i = 0; i < 44; i++) {
-    const a = (i / 44) * Math.PI * 2;
-    const r = 106 + (i % 3) * 8;
-    dummy.position.set(Math.cos(a) * r, 2.2, Math.sin(a) * r);
-    dummy.rotation.set(i * 0.4, i * 0.7, 0);
-    dummy.scale.set(1.2 + (i % 3) * 0.4, 1.5 + (i % 4) * 0.6, 1.1);
-    dummy.updateMatrix();
-    rockInst.setMatrixAt(i, dummy.matrix);
-  }
-  rockInst.instanceMatrix.needsUpdate = true;
-  rockInst.computeBoundingSphere();
-  scene.add(rockInst);
-
-  const postGeo = new THREE.BoxGeometry(0.35, 2.8, 0.35);
-  const railGeo = new THREE.BoxGeometry(5.5, 0.14, 0.14);
-  const bound = 90;
-  for (let p = -bound; p <= bound; p += 5.5) {
-    const spots: Array<[number, number, number]> = [
-      [p, -bound, 0],
-      [p, bound, 0],
-      [-bound, p, Math.PI / 2],
-      [bound, p, Math.PI / 2],
-    ];
-    for (const [fx, fz, rot] of spots) {
-      if (fz < -89) continue;
-      const post = new THREE.Mesh(postGeo, mats.iron);
-      post.position.set(fx, 1.4, fz);
-      const rail = new THREE.Mesh(railGeo, mats.iron);
-      rail.position.set(fx, 2.1, fz);
-      rail.rotation.y = rot;
-      scene.add(post, rail);
-    }
-  }
 
   // =========================================================================
   // AUDITED UNOBSTRUCTED PATROL ROUTES BY DISTRICT & ARCHETYPE
@@ -1461,52 +1425,496 @@ export function buildGothicCity(
     [v(-56, 42.5), v(-16, 42.5), v(-16, 45.0), v(-56, 45.0)],
     // North Cathedral Plaza Crosswalk
     [v(-18, -30.5), v(18, -30.5), v(18, -26.5), v(-18, -26.5)],
+    // Plague Ward Straggler
+    [v(-24, 88), v(24, 88), v(24, 93), v(-24, 93)],
   ];
 
-  // Beggars linger in Becos e Vielas & under arches
+  // =========================================================================
+  // EXPANSION 1: ABADIA EM RUÍNAS (North behind Rear Abbey Row, z in [-112, -82])
+  // =========================================================================
+  const abbeyRuins: Array<{ x: number; z: number; w: number; h: number; d: number; variant: 'abbey_ruin' | 'shack' }> = [
+    { x: -39, z: -94, w: 11, h: 9.5, d: 9, variant: 'abbey_ruin' },
+    { x: 39, z: -94, w: 11, h: 9.5, d: 9, variant: 'abbey_ruin' },
+    { x: 0, z: -106, w: 16, h: 11.5, d: 8, variant: 'abbey_ruin' },
+    { x: -20, z: -105, w: 10, h: 8.8, d: 7, variant: 'abbey_ruin' },
+    { x: 20, z: -105, w: 10, h: 8.8, d: 7, variant: 'abbey_ruin' },
+  ];
+  abbeyRuins.forEach((b) => {
+    const mesh = createAbandonedBuilding(b.w, b.h, b.d, mats, { variant: b.variant });
+    mesh.position.set(b.x, 0, b.z);
+    scene.add(mesh);
+    addVolume(b.x, 0, b.h + 3, b.z, b.w + 0.5, b.d + 0.5, true, false);
+  });
+  [
+    [-10, -92.5],
+    [10, -92.5],
+    [-15, -99.0],
+    [15, -99.0],
+  ].forEach(([gx, gz], idx) => {
+    const g = createGravestone(mats, idx + 3);
+    g.position.set(gx, 0, gz);
+    scene.add(g);
+    addVolume(gx, 0, 1.2, gz, 1.0, 0.7, false, true);
+  });
+  shadowZones.push({ x: 0, y: 0, z: -95, radius: 11.5 });
+
+  // =========================================================================
+  // EXPANSION 2: DISTRITO FABRIL ABANDONADO (West, x in [-124, -86])
+  // =========================================================================
+  addIronGateTransition(-85.5, -28.0, 8.6, 4.4, Math.PI / 2);
+  addIronGateTransition(-85.5, 44.5, 8.6, 4.4, Math.PI / 2);
+  const indThresholdN = createThresholdBollards(mats, 7.6, 'iron');
+  indThresholdN.position.set(-85.5, 0, -28.0);
+  indThresholdN.rotation.y = Math.PI / 2;
+  const indThresholdS = createThresholdBollards(mats, 7.6, 'iron');
+  indThresholdS.position.set(-85.5, 0, 59.0);
+  indThresholdS.rotation.y = Math.PI / 2;
+  scene.add(indThresholdN, indThresholdS);
+
+  const industrialRuins: Array<{
+    x: number;
+    z: number;
+    w: number;
+    h: number;
+    d: number;
+    variant?: 'ruined_factory' | 'sanatorium' | 'shack';
+    roofDeckY?: number;
+  }> = [
+    { x: -107, z: -50, w: 11, h: 10.2, d: 12, variant: 'ruined_factory' },
+    { x: -107, z: -26, w: 10, h: 5.2, d: 10, roofDeckY: 5.2 },
+    { x: -107, z: -4, w: 11, h: 11.5, d: 13, variant: 'ruined_factory' },
+    { x: -107, z: 20, w: 10, h: 8.6, d: 12, variant: 'ruined_factory' },
+    { x: -107, z: 46, w: 10, h: 7.4, d: 11, variant: 'shack' },
+    { x: -107, z: 68, w: 10, h: 9.0, d: 10, variant: 'ruined_factory' },
+    { x: -120, z: -38, w: 7.5, h: 9.0, d: 12, variant: 'ruined_factory' },
+    { x: -120, z: -14, w: 7.5, h: 7.2, d: 12, variant: 'shack' },
+    { x: -120, z: 8, w: 7.5, h: 9.6, d: 12, variant: 'ruined_factory' },
+    { x: -120, z: 32, w: 7.5, h: 7.0, d: 12, variant: 'shack' },
+    { x: -120, z: 58, w: 7.5, h: 8.8, d: 12, variant: 'ruined_factory' },
+  ];
+  industrialRuins.forEach((b) => {
+    if (b.roofDeckY) {
+      const deck = createGothicPlatform(b.w, b.roofDeckY, b.d, mats, { withRailings: true, pillars: false });
+      deck.position.set(b.x, 0, b.z);
+      scene.add(deck);
+      const core = new THREE.Mesh(new THREE.BoxGeometry(b.w - 0.35, b.roofDeckY - 0.4, b.d - 0.35), mats.brick);
+      core.position.set(b.x, (b.roofDeckY - 0.4) / 2, b.z);
+      core.castShadow = true;
+      core.receiveShadow = true;
+      scene.add(core);
+      addVolume(b.x, 0, b.roofDeckY, b.z, b.w, b.d, true, true);
+    } else {
+      const mesh = createAbandonedBuilding(b.w, b.h, b.d, mats, { variant: b.variant ?? 'ruined_factory' });
+      mesh.position.set(b.x, 0, b.z);
+      scene.add(mesh);
+      addVolume(b.x, 0, b.h + 4, b.z, b.w + 0.5, b.d + 0.5, true, false);
+    }
+  });
+
+  // Rusted scaffolding & overhead factory catwalks in Industrial Ruins
+  const indScaffold = createScaffoldingStack(mats);
+  indScaffold.position.set(-100.2, 0, -29.0);
+  scene.add(indScaffold);
+  addVolume(-100.2, 0, 1.5, -29.0, 2.2, 2.2, false, true);
+  addVolume(-99.95, 1.5, 2.9, -29.0, 1.65, 1.65, false, true);
+  addElevatedWalkway(-100.6, 3.85, -26.0, 2.8, 3.2, { withRailings: false, pillars: true });
+  addElevatedWalkway(-114.2, 4.6, 8.0, 5.2, 4.2, { withRailings: true });
+  addElevatedWalkway(-98.0, 4.4, -10.0, 8.0, 3.2, { withRailings: false, pillars: true });
+
+  [
+    [-95.0, -18.0],
+    [-95.0, 14.0],
+    [-114.4, 4.0],
+    [-114.4, 42.0],
+  ].forEach(([gx, gz]) => {
+    const grate = createSewerGrate(mats);
+    grate.position.set(gx, 0, gz);
+    scene.add(grate);
+    smokeSources.push(new THREE.Vector3(gx, 0.25, gz));
+  });
+  const abandonedCarriage = createVictorianCarriage(mats);
+  abandonedCarriage.position.set(-94.5, 0, 32.0);
+  abandonedCarriage.rotation.y = 0.25;
+  scene.add(abandonedCarriage);
+  addVolume(-94.5, 0, 2.45, 32.0, 2.5, 3.6, true, true);
+
+  shadowZones.push(
+    { x: -107, y: 0, z: -14, radius: 10 },
+    { x: -114, y: 0, z: 20, radius: 9 },
+    { x: -98, y: 0, z: 46, radius: 8 },
+  );
+
+  // =========================================================================
+  // EXPANSION 3: BAIRRO NOBRE DE HIGHGATE (East, x in [86, 124])
+  // =========================================================================
+  addIronGateTransition(86.0, -28.0, 8.6, 4.4, Math.PI / 2);
+  addIronGateTransition(86.0, 25.5, 7.8, 4.4, Math.PI / 2);
+  const hgThreshold = createThresholdBollards(mats, 8.0, 'crimson');
+  hgThreshold.position.set(86.0, 0, 59.0);
+  hgThreshold.rotation.y = Math.PI / 2;
+  scene.add(hgThreshold);
+
+  // Highgate Ornamental Plaza Fountain (102, 12) + Promenade Sidewalks
+  const hgFountain = createFountain(mats);
+  hgFountain.position.set(102, 0, 12);
+  scene.add(hgFountain);
+  addVolume(102, 0, 0.85, 12, 6.8, 6.8, false, true);
+  addVolume(102, 0.85, 3.2, 12, 1.8, 1.8, false, true);
+
+  [
+    [93.2, 14.0, 3.4, 72],
+    [110.2, 14.0, 3.4, 72],
+  ].forEach(([cx, cz, sw, sd]) => {
+    const curb = createSidewalkCurb(sw, sd, mats, 0.24);
+    curb.position.set(cx, 0, cz);
+    scene.add(curb);
+    addVolume(cx, 0, 0.24, cz, sw, sd, false, true);
+  });
+
+  const highgateBuildings: Array<{
+    x: number;
+    z: number;
+    w: number;
+    h: number;
+    d: number;
+    rotY?: number;
+    brick?: boolean;
+    hasVitrine?: boolean;
+    hasBalcony?: boolean;
+    roofDeckY?: number;
+    abandoned?: boolean;
+    roofStyle?: 'pitched' | 'mansard';
+  }> = [
+    // West Highgate edging (leaving clear gaps at z = -28, z = 25.5, z = 59)
+    { x: 89.5, z: -60, w: 5.8, h: 10.6, d: 12, rotY: Math.PI / 2, brick: false, hasBalcony: true, roofStyle: 'mansard' },
+    { x: 89.5, z: -42, w: 5.8, h: 10.2, d: 12, rotY: Math.PI / 2, brick: true, roofStyle: 'pitched' },
+    { x: 89.5, z: -14, w: 5.8, h: 11.2, d: 12, rotY: Math.PI / 2, brick: false, hasVitrine: true, roofStyle: 'mansard' },
+    { x: 89.5, z: 39, w: 5.8, h: 10.4, d: 12, rotY: Math.PI / 2, brick: true, hasBalcony: true, roofStyle: 'mansard' },
+    { x: 89.5, z: 72, w: 5.8, h: 10.0, d: 9, rotY: Math.PI / 2, brick: false, hasVitrine: true, roofStyle: 'pitched' },
+
+    // East Highgate Grand Mansions + 1 Burnt Abandoned Wing (-40) for stealth ambushes
+    { x: 117, z: -56, w: 10, h: 11.2, d: 12, rotY: -Math.PI / 2, brick: false, hasBalcony: true, roofStyle: 'mansard' },
+    { x: 117, z: -40, w: 10, h: 9.8, d: 11, abandoned: true },
+    { x: 117, z: -22, w: 10, h: 11.5, d: 12, rotY: -Math.PI / 2, brick: true, hasVitrine: true, hasBalcony: true, roofStyle: 'mansard' },
+    { x: 117, z: -4, w: 10, h: 12.0, d: 12, rotY: -Math.PI / 2, brick: false, hasVitrine: true, hasBalcony: true, roofStyle: 'mansard' },
+    { x: 117, z: 14, w: 10, h: 12.2, d: 12, rotY: -Math.PI / 2, brick: true, hasVitrine: true, hasBalcony: true, roofStyle: 'mansard' },
+    { x: 117, z: 32, w: 10, h: 11.4, d: 12, rotY: -Math.PI / 2, brick: false, hasVitrine: true, hasBalcony: true, roofStyle: 'pitched' },
+    { x: 117, z: 50, w: 10, h: 11.0, d: 12, rotY: -Math.PI / 2, brick: true, hasVitrine: true, hasBalcony: true, roofStyle: 'mansard' },
+    { x: 117, z: 70, w: 10, h: 10.6, d: 12, rotY: -Math.PI / 2, brick: false, hasVitrine: true, roofStyle: 'pitched' },
+    // Highgate Elevated Terrace Lookout
+    { x: 107, z: -18, w: 7.5, h: 6.2, d: 8.0, roofDeckY: 6.2 },
+  ];
+  highgateBuildings.forEach((b) => {
+    if (b.roofDeckY) {
+      const tower = createGothicPlatform(b.w, b.roofDeckY, b.d, mats, { withRailings: true, pillars: false });
+      tower.position.set(b.x, 0, b.z);
+      scene.add(tower);
+      const core = new THREE.Mesh(new THREE.BoxGeometry(b.w - 0.3, b.roofDeckY - 0.45, b.d - 0.3), mats.stone);
+      core.position.set(b.x, (b.roofDeckY - 0.45) / 2, b.z);
+      core.castShadow = true;
+      core.receiveShadow = true;
+      scene.add(core);
+      addVolume(b.x, 0, b.roofDeckY, b.z, b.w, b.d, true, true);
+    } else if (b.abandoned) {
+      const ruin = createAbandonedBuilding(b.w, b.h, b.d, mats, { variant: 'sanatorium' });
+      ruin.position.set(b.x, 0, b.z);
+      scene.add(ruin);
+      addVolume(b.x, 0, b.h + 3, b.z, b.w + 0.5, b.d + 0.5, true, false);
+      shadowZones.push({ x: b.x - 7, y: 0, z: b.z, radius: 6.5 });
+    } else {
+      const mesh = createVictorianBuilding(b.w, b.h, b.d, mats, {
+        brick: b.brick,
+        hasVitrine: b.hasVitrine,
+        hasBalcony: b.hasBalcony,
+        roofStyle: b.roofStyle ?? 'mansard',
+        chimney: true,
+      });
+      mesh.position.set(b.x, 0, b.z);
+      if (b.rotY) mesh.rotation.y = b.rotY;
+      scene.add(mesh);
+      addVolume(b.x, 0, b.h + 4, b.z, b.w + 0.6, b.d + 0.6, true, false);
+    }
+  });
+  const hgScaffold = createScaffoldingStack(mats);
+  hgScaffold.position.set(107.0, 0, -11.5);
+  scene.add(hgScaffold);
+  addVolume(107.0, 0, 1.5, -11.5, 2.2, 2.2, false, true);
+  addVolume(107.25, 1.5, 2.9, -11.5, 1.65, 1.65, false, true);
+  addElevatedWalkway(107.0, 4.4, -13.0, 2.8, 2.6, { withRailings: false, pillars: true });
+
+  [
+    [101, -4, 0],
+    [101, 28, Math.PI],
+    [98, 59, Math.PI / 2],
+  ].forEach(([cx, cz, rot]) => {
+    const car = createVictorianCarriage(mats);
+    car.position.set(cx, 0, cz);
+    car.rotation.y = rot;
+    scene.add(car);
+    const isEW = Math.abs(Math.sin(rot)) > 0.7;
+    addVolume(cx, 0, 2.45, cz, isEW ? 3.5 : 2.3, isEW ? 2.3 : 3.5, true, true);
+  });
+
+  // =========================================================================
+  // EXPANSION 4: ALA DA PESTE & SANATÓRIO ABANDONADO (South, z in [84, 116])
+  // =========================================================================
+  [-60.5, -15.6, 15.6, 60.5].forEach((gx) => {
+    addIronGateTransition(gx, 83.5, 5.2, 4.0, 0);
+  });
+
+  const plagueBuildings: Array<{
+    x: number;
+    z: number;
+    w: number;
+    h: number;
+    d: number;
+    variant: 'shack' | 'sanatorium';
+    roofDeckY?: number;
+  }> = [
+    // Southwest Poor Quarantine Shacks
+    { x: -102, z: 104, w: 11, h: 6.4, d: 10, variant: 'shack' },
+    { x: -78, z: 104, w: 11, h: 6.8, d: 10, variant: 'shack' },
+    { x: -54, z: 104, w: 11, h: 6.5, d: 10, variant: 'shack' },
+    { x: -30, z: 104, w: 11, h: 6.8, d: 10, variant: 'shack' },
+    // Southeast Abandoned St. Jude Sanatorium Complex
+    { x: 24, z: 105, w: 11, h: 10.2, d: 12, variant: 'sanatorium' },
+    { x: 58, z: 108, w: 24, h: 12.4, d: 10, variant: 'sanatorium' },
+    { x: 92, z: 105, w: 11, h: 10.2, d: 12, variant: 'sanatorium' },
+    { x: 35, z: 105, w: 7.5, h: 5.0, d: 8.5, variant: 'sanatorium', roofDeckY: 5.0 },
+  ];
+  plagueBuildings.forEach((b) => {
+    if (b.roofDeckY) {
+      const deck = createGothicPlatform(b.w, b.roofDeckY, b.d, mats, { withRailings: true, pillars: false });
+      deck.position.set(b.x, 0, b.z);
+      scene.add(deck);
+      const core = new THREE.Mesh(new THREE.BoxGeometry(b.w - 0.3, b.roofDeckY - 0.4, b.d - 0.3), mats.darkStone);
+      core.position.set(b.x, (b.roofDeckY - 0.4) / 2, b.z);
+      core.castShadow = true;
+      core.receiveShadow = true;
+      scene.add(core);
+      addVolume(b.x, 0, b.roofDeckY, b.z, b.w, b.d, true, true);
+    } else {
+      const mesh = createAbandonedBuilding(b.w, b.h, b.d, mats, { variant: b.variant });
+      mesh.position.set(b.x, 0, b.z);
+      scene.add(mesh);
+      addVolume(b.x, 0, b.h + 3.5, b.z, b.w + 0.5, b.d + 0.5, true, false);
+    }
+  });
+  const sanScaffold = createScaffoldingStack(mats);
+  sanScaffold.position.set(35, 0, 98.8);
+  scene.add(sanScaffold);
+  addVolume(35, 0, 1.5, 98.8, 2.2, 2.2, false, true);
+  addVolume(35.25, 1.5, 2.9, 98.8, 1.65, 1.65, false, true);
+  addElevatedWalkway(35, 3.6, 100.2, 2.6, 2.4, { withRailings: false, pillars: true });
+
+  [
+    [-66, 98],
+    [-42, 98],
+    [48, 96],
+    [70, 96],
+  ].forEach(([gx, gz]) => {
+    const grate = createSewerGrate(mats);
+    grate.position.set(gx, 0, gz);
+    scene.add(grate);
+    smokeSources.push(new THREE.Vector3(gx, 0.25, gz));
+  });
+  shadowZones.push(
+    { x: -66, y: 0, z: 102, radius: 10 },
+    { x: 58, y: 0, z: 97, radius: 12 },
+  );
+
+  // =========================================================================
+  // EXPANDED STREETLAMPS, BROKEN LAMPS, BELLS & MEMORY FRAGMENTS
+  // =========================================================================
+  const extraLitLamps: Array<[number, number]> = [
+    [-89, -28],
+    [-89, 56],
+    [93, -28],
+    [102, 0],
+    [102, 24],
+    [93, 52],
+    [108, 46],
+    [108, -36],
+    [0, 86],
+    [36, 88],
+  ];
+  extraLitLamps.forEach(([lx, lz]) => {
+    const lamp = createStreetLamp(lamps.length, lx, lz, mats, textures);
+    scene.add(lamp.group);
+    lamps.push(lamp);
+    addVolume(lx, 0, 5.2, lz, 0.7, 0.7, false, false);
+  });
+
+  const brokenLampCoords: Array<[number, number]> = [
+    [-16, -92],
+    [16, -92],
+    [-92, -16],
+    [-92, 24],
+    [-113, 12],
+    [-66, 91],
+    [-42, 91],
+    [58, 91],
+    [78, 91],
+  ];
+  brokenLampCoords.forEach(([lx, lz]) => {
+    const lamp = createStreetLamp(lamps.length, lx, lz, mats, textures, { broken: true });
+    scene.add(lamp.group);
+    lamps.push(lamp);
+    addVolume(lx, 0, 5.2, lz, 0.7, 0.7, false, false);
+  });
+
+  const extraBells: Array<[string, number, number]> = [
+    ['Sino do Curtume Abandonado', -98.0, 2.0],
+    ['Sino da Praça Highgate', 101.0, 16.5],
+    ['Sino do Sanatório St. Jude', 46.0, 94.0],
+  ];
+  extraBells.forEach(([name, bx, bz]) => {
+    const bell = createAlarmBell(bells.length, name, bx, bz, mats);
+    scene.add(bell.group);
+    bells.push(bell);
+    addVolume(bx, 0, 4.5, bz, 1.3, 1.3, false, false);
+  });
+
+  const extraMemories: Record<string, [number, number, number]> = {
+    'mem-9': [0, 0, -96.0],
+    'mem-10': [-107, 5.2, -26.0],
+    'mem-11': [107, 6.2, -18.0],
+    'mem-12': [58, 0, 97.0],
+  };
+  MEMORY_FRAGMENTS.forEach((def) => {
+    const coords = extraMemories[def.id];
+    if (!coords) return;
+    const frag = createMemoryFragment(def.id, def.title, coords[0], coords[1], coords[2], mats);
+    scene.add(frag.group);
+    memories.push(frag);
+  });
+
+  // Extra twisted dead trees in expanded ruins & perimeter push-out
+  const extraTrees: Array<[number, number]> = [
+    [-28, -92],
+    [28, -92],
+    [-102, 8],
+    [-114, -26],
+    [-66, 98],
+    [42, 96],
+    [74, 96],
+  ];
+  for (let i = 0; i < 64; i++) {
+    const angle = (i / 64) * Math.PI * 2;
+    const rad = 136 + (i % 4) * 8;
+    extraTrees.push([Math.cos(angle) * rad, Math.sin(angle) * rad]);
+  }
+  extraTrees.forEach(([tx, tz], idx) => {
+    const tree = createDeadTree(mats, idx + 80);
+    tree.position.set(tx, 0, tz);
+    scene.add(tree);
+  });
+
+  const expRockInst = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(8.2, 0), mats.darkStone, 48);
+  const expDummy = new THREE.Object3D();
+  for (let i = 0; i < 48; i++) {
+    const a = (i / 48) * Math.PI * 2;
+    const r = 148 + (i % 3) * 10;
+    expDummy.position.set(Math.cos(a) * r, 2.5, Math.sin(a) * r);
+    expDummy.rotation.set(i * 0.4, i * 0.7, 0);
+    expDummy.scale.set(1.3 + (i % 3) * 0.4, 1.6 + (i % 4) * 0.6, 1.2);
+    expDummy.updateMatrix();
+    expRockInst.setMatrixAt(i, expDummy.matrix);
+  }
+  expRockInst.instanceMatrix.needsUpdate = true;
+  expRockInst.computeBoundingSphere();
+  scene.add(expRockInst);
+
+  // Outer perimeter fence around expanded city bounds (-126..+126, -114..+118)
+  const expPostGeo = new THREE.BoxGeometry(0.35, 2.8, 0.35);
+  const expRailGeo = new THREE.BoxGeometry(6.0, 0.14, 0.14);
+  for (let p = -126; p <= 126; p += 6.0) {
+    const northPost = new THREE.Mesh(expPostGeo, mats.iron);
+    northPost.position.set(p, 1.4, -114);
+    const northRail = new THREE.Mesh(expRailGeo, mats.iron);
+    northRail.position.set(p, 2.1, -114);
+    const southPost = new THREE.Mesh(expPostGeo, mats.iron);
+    southPost.position.set(p, 1.4, 118);
+    const southRail = new THREE.Mesh(expRailGeo, mats.iron);
+    southRail.position.set(p, 2.1, 118);
+    scene.add(northPost, northRail, southPost, southRail);
+  }
+  for (let p = -114; p <= 118; p += 6.0) {
+    const westPost = new THREE.Mesh(expPostGeo, mats.iron);
+    westPost.position.set(-126, 1.4, p);
+    const westRail = new THREE.Mesh(expRailGeo, mats.iron);
+    westRail.position.set(-126, 2.1, p);
+    westRail.rotation.y = Math.PI / 2;
+    const eastPost = new THREE.Mesh(expPostGeo, mats.iron);
+    eastPost.position.set(126, 1.4, p);
+    const eastRail = new THREE.Mesh(expRailGeo, mats.iron);
+    eastRail.position.set(126, 2.1, p);
+    eastRail.rotation.y = Math.PI / 2;
+    scene.add(westPost, westRail, eastPost, eastRail);
+  }
+
+  // Beggars linger in Becos Pobres, Industrial Ruins, Plague Ward & Ruined Abbey
   const beggarRoutes = [
     [v(-33.5, 2.0), v(-29.0, 2.0), v(-29.0, 14.0), v(-33.5, 14.0)],
     [v(-56.5, -2.0), v(-51.5, -2.0), v(-51.5, 14.0), v(-56.5, 14.0)],
     [v(-35.5, 24.0), v(-29.0, 24.0), v(-29.0, 34.0), v(-35.5, 34.0)],
     [v(-10.0, 52.0), v(10.0, 52.0), v(10.0, 54.5), v(-10.0, 54.5)],
+    [v(-49.0, -15.0), v(-39.0, -15.0), v(-39.0, -3.0), v(-49.0, -3.0)], // Alleys Poor District extra beggar
+    [v(-114.4, -16.0), v(-114.4, 33.0), v(-95.0, 33.0), v(-95.0, -16.0)], // Industrial Ruins squatter
+    [v(-98.0, 34.0), v(-92.0, 34.0), v(-92.0, 58.0), v(-98.0, 58.0)],     // Industrial Ruins south beggar
+    [v(-92.0, 92.0), v(-66.0, 92.0), v(-66.0, 112.0), v(-92.0, 112.0)],   // Plague Ward hovels west
+    [v(-44.0, 92.0), v(-16.0, 92.0), v(-16.0, 112.0), v(-44.0, 112.0)],   // Plague Ward hovels mid
+    [v(40.0, 91.0), v(80.0, 91.0), v(80.0, 96.0), v(40.0, 96.0)],         // Sanatorium quarantine lane
+    [v(-24.0, -88.0), v(22.0, -88.0), v(22.0, -96.0), v(-24.0, -96.0)],   // Ruined Abbey north beggar
   ];
 
-  // Cultists patrol Cathedral North Cloisters & Outer Manor Perimeters (leaving Cemetery Safe Zone clear)
+  // Cultists patrol Cathedral North Cloisters, Ruined Abbey, Industrial Ruins & Sanatorium Courtyard
   const cultistRoutes = [
     [v(-18, -68), v(18, -68), v(18, -73), v(-18, -73)],
     [v(-8.5, -34.5), v(8.5, -34.5), v(8.5, -28.0), v(-8.5, -28.0)],
     [v(-56.0, -34.0), v(-38.0, -34.0), v(-38.0, -24.0), v(-56.0, -24.0)],
     [v(59.0, -34.0), v(74.0, -34.0), v(74.0, -24.0), v(59.0, -24.0)],
+    [v(-22.0, -95.0), v(22.0, -95.0), v(22.0, -100.0), v(-22.0, -100.0)], // Ruined Abbey north
+    [v(-114.4, -16.0), v(-94.0, -16.0), v(-94.0, 8.5), v(-114.4, 8.5)],   // Industrial Ruins Apothecary
+    [v(44.0, 93.0), v(76.0, 93.0), v(76.0, 100.0), v(44.0, 100.0)],       // Plague Sanatorium courtyard
   ];
 
-  // Isolated Nobles stroll Manor Hedged Gardens, North Avenue & Cathedral Terrace (outside Cemetery)
+  // Isolated Nobles stroll Manor Gardens, North Avenue, Cathedral Terrace & Highgate Noble Quarter
   const nobleRoutes = [
     [v(58.4, -18.0), v(62.8, -18.0), v(62.8, -8.5), v(58.4, -8.5)],
     [v(58.4, 2.0), v(62.8, 2.0), v(62.8, 16.0), v(58.4, 16.0)],
     [v(28.5, -12, 0.24), v(32.5, -12), v(32.5, 24), v(28.5, 24, 0.24)],
     [v(-6.8, -28.0), v(6.8, -28.0), v(6.8, -19.0), v(-6.8, -19.0)],
     [v(-10.0, 68.5, 0.24), v(18.0, 68.5, 0.24), v(18.0, 66.0), v(-10.0, 66.0)],
+    [v(95.5, -24.0), v(99.5, -24.0), v(99.5, 6.0), v(95.5, 6.0)],         // Highgate North Promenade
+    [v(95.5, 20.0), v(108.5, 20.0), v(108.5, 48.0), v(95.5, 48.0)],       // Highgate South Plaza
   ];
 
-  // Patrol Guards keep streets & Manor gardens watched while leaving Cemetery Safe Zone completely unpatrolled
+  // Patrol Guards: heaviest in Highgate Noble Quarter & Avenue, lighter in Poor Alleys, minimal in Abandoned Zones
   const guardRoutes = [
-    [v(-7.5, -26), v(7.5, -26), v(7.5, 10), v(-7.5, 10)],
-    [v(-34.5, -16), v(-28.5, -16), v(-28.5, 22), v(-34.5, 22)],
-    [v(-57.0, -18), v(-51.5, -18), v(-51.5, 28), v(-57.0, 28)],
-    [v(26.5, -22), v(31.5, -22), v(31.5, 34), v(26.5, 34)],
-    [v(-11, -14, 4.0), v(11, -14, 4.0)], // Elevated North Skybridge Sentinel
-    [v(-44, 52.5), v(44, 52.5), v(44, 62.5), v(-44, 62.5)],
-    [v(58.5, -24), v(61.5, -24), v(61.5, 12), v(58.5, 12)], // Manor West Garden Watch (strictly east of Cemetery)
-    [v(-20, -69), v(20, -69), v(20, -65.5), v(-20, -65.5)],
-    [v(-24, 42.5), v(24, 42.5), v(24, 46.0), v(-24, 46.0)],
+    [v(-7.5, -26), v(7.5, -26), v(7.5, 10), v(-7.5, 10)],                  // 0: Avenue/Cathedral Plaza
+    [v(-34.5, -16), v(-28.5, -16), v(-28.5, 22), v(-34.5, 22)],            // 1: Alleys Poor District (sparse)
+    [v(-57.0, -18), v(-51.5, -18), v(-51.5, 28), v(-57.0, 28)],            // 2: Alleys Far West
+    [v(26.5, -22), v(31.5, -22), v(31.5, 34), v(26.5, 34)],                // 3: East Avenue
+    [v(-11, -14, 4.0), v(11, -14, 4.0)],                                   // 4: Elevated North Skybridge Sentinel
+    [v(-44, 52.5), v(44, 52.5), v(44, 62.5), v(-44, 62.5)],                // 5: Southern Boulevard
+    [v(58.5, -24), v(61.5, -24), v(61.5, 12), v(58.5, 12)],                // 6: Manor West Garden Watch
+    [v(-20, -69), v(20, -69), v(20, -65.5), v(-20, -65.5)],                // 7: Cathedral Rear Cloister
+    [v(-24, 42.5), v(24, 42.5), v(24, 46.0), v(-24, 46.0)],                // 8: South Ave Threshold
+    [v(95.0, -48.0), v(108.0, -48.0), v(108.0, -28.0), v(95.0, -28.0)],    // 9: Highgate North Patrol
+    [v(95.0, -2.0), v(95.0, 26.0), v(109.5, 26.0), v(109.5, -2.0)],        // 10: Highgate Fountain Watch
+    [v(95.0, 32.0), v(109.5, 32.0), v(109.5, 68.0), v(95.0, 68.0)],        // 11: Highgate South Patrol
+    [v(-97.0, -34.0), v(-91.0, -34.0), v(-91.0, 10.0), v(-97.0, 10.0)],    // 12: Industrial Ruins Border Guard
+    [v(-14.0, 86.0), v(14.0, 86.0), v(14.0, 91.0), v(-14.0, 91.0)],        // 13: Plague Quarantine Gate Guard
   ];
 
-  // Vampire Hunters spawn and patrol Avenida Vitoriana & Main Crossroads as Infamy climbs
+  // Vampire Hunters patrol Avenida Vitoriana & Highgate Noble Quarter
   const hunterRoutes = [
     [v(-48, 56.0), v(48, 56.0), v(48, 64.0), v(-48, 64.0)],
     [v(-7.5, 42.0), v(7.5, 42.0), v(7.5, -18.0), v(-7.5, -18.0)],
     [v(26.5, -18.0), v(32.0, -18.0), v(32.0, 44.0), v(26.5, 44.0)],
     [v(-34.0, -26.0), v(34.0, -26.0), v(34.0, -20.0), v(-34.0, -20.0)],
+    [v(95.5, -36.0), v(95.5, 56.0), v(109.5, 56.0), v(109.5, 20.0), v(95.5, 20.0)], // Highgate Hunter
   ];
 
   return {
@@ -1529,6 +1937,6 @@ export function buildGothicCity(
     nobleRoutes,
     guardRoutes,
     hunterRoutes,
-    playableBounds: { minX: -88, maxX: 88, minZ: -82, maxZ: 84 },
+    playableBounds: { minX: -124, maxX: 124, minZ: -112, maxZ: 116 },
   };
 }

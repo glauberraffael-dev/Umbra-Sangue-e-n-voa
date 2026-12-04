@@ -5,7 +5,18 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
-export const PS2_INTERNAL_SCALE = 0.6;
+export const PS2_INTERNAL_SCALE = 0.55;
+
+export function computePs2Resolution(width: number, height: number): { w: number; h: number } {
+  const safeH = Math.max(1, height);
+  const aspect = Math.max(0.8, Math.min(2.4, width / safeH));
+  const targetH = 292;
+  const targetW = Math.round(targetH * aspect);
+  return {
+    w: Math.max(340, Math.min(600, targetW)),
+    h: targetH,
+  };
+}
 
 export const ShadowImmersionShader = {
   uniforms: {
@@ -14,7 +25,7 @@ export const ShadowImmersionShader = {
     uShadowDepth: { value: 0 },
     uCrimsonSense: { value: 0 },
     uKillCam: { value: 0 },
-    uResolution: { value: new THREE.Vector2(512, 384) },
+    uResolution: { value: new THREE.Vector2(512, 292) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -61,15 +72,20 @@ export const ShadowImmersionShader = {
     }
 
     void main() {
-      // Virtual PS2 reduced internal framebuffer pixel grid (~480x270 scaled)
+      // Grade de resolução interna PS2 + leve jitter de raster/vértice em baixa fidelidade
       vec2 ps2Grid = max(vec2(320.0, 224.0), floor(uResolution));
-      vec2 snappedUv = (floor(vUv * ps2Grid) + 0.5) / ps2Grid;
+      float frameTick = floor(uTime * 22.0);
+      vec2 blockCell = floor(vUv * vec2(26.0, 18.0));
+      float jitterSeed = filmHash(blockCell + vec2(frameTick * 0.41, frameTick * 0.73));
+      vec2 rasterJitter = (vec2(jitterSeed, filmHash(blockCell + 9.1 + frameTick)) - 0.5)
+                        * (0.28 + 0.24 * uShadowDepth) / ps2Grid;
+      vec2 snappedUv = (floor((vUv + rasterJitter) * ps2Grid) + 0.5) / ps2Grid;
 
       vec2 centered = snappedUv - 0.5;
       float dist = length(centered);
       vec2 dir = dist > 0.0001 ? centered / dist : vec2(0.0);
 
-      // Keep center focal vision crisp while gently warping peripheral vision in deep shadows
+      // Mantém foco central limpo e distorce levemente a periferia quando imerso nas sombras
       float edgeMask = smoothstep(0.18, 0.72, dist);
       float wave = sin(snappedUv.y * 13.0 + uTime * 2.0) * cos(snappedUv.x * 10.5 - uTime * 1.5);
       float warp = (0.011 + 0.0038 * wave) * uShadowDepth * edgeMask;
@@ -80,8 +96,8 @@ export const ShadowImmersionShader = {
         0.999
       );
 
-      // Subtle peripheral chromatic refraction in deep shadow & kill-cam
-      float chroma = (0.0032 * uShadowDepth + 0.0042 * uKillCam) * edgeMask;
+      // Refração cromática periférica sutil em sombra profunda, Sentido Carmesim e kill-cam
+      float chroma = (0.0008 + 0.0030 * uShadowDepth + 0.0020 * uCrimsonSense + 0.0042 * uKillCam) * edgeMask;
       vec2 uvR = clamp(baseUv + dir * chroma, 0.001, 0.999);
       vec2 uvB = clamp(baseUv - dir * chroma, 0.001, 0.999);
 
@@ -90,16 +106,36 @@ export const ShadowImmersionShader = {
       float b = texture2D(tDiffuse, uvB).b;
       vec3 color = vec3(r, centerSample.g, b);
 
-      // Subtle nocturnal contrast & cool indigo moon-shadow grading when immersed in deep shadow
-      float contrastBoost = 1.0 + 0.24 * uShadowDepth;
-      color = max(vec3(0.0), (color - 0.14) * contrastBoost + 0.14);
+      // Paleta nostálgica PS2 ligeiramente dessaturada (preservando tons de sangue/âmbar)
+      float baseLuma = dot(color, vec3(0.299, 0.587, 0.114));
+      float redAccent = clamp((color.r - max(color.g, color.b)) * 2.2, 0.0, 1.0);
+      float desatFactor = mix(0.26, 0.34, uShadowDepth) * (1.0 - redAccent * 0.45);
+      vec3 coldShadowDesat = vec3(baseLuma * 0.96, baseLuma * 0.99, baseLuma * 1.05);
+      color = mix(color, coldShadowDesat, desatFactor);
+
+      // Contraste noturno e leve tom índigo quando o jogador está oculto nas sombras
+      float contrastBoost = 1.04 + 0.22 * uShadowDepth;
+      color = max(vec3(0.0), (color - 0.13) * contrastBoost + 0.13);
       vec3 shadowTint = mix(vec3(1.0), vec3(0.90, 0.95, 1.14), uShadowDepth * 0.65);
       color *= shadowTint;
 
-      // Subtle crimson peripheral resonance when Sentido Carmesim is active
-      color.r += uCrimsonSense * edgeMask * 0.045;
+      // Ressonância carmesim e pulso cardíaco periférico na Visão de Sangue (Sentido Carmesim)
+      if (uCrimsonSense > 0.01) {
+        float heartPulse = pow(max(0.0, sin(uTime * 3.6)), 6.0) + pow(max(0.0, sin(uTime * 3.6 - 0.52)), 8.0) * 0.65;
+        float crimsonEdge = smoothstep(0.26, 0.78, dist) * uCrimsonSense;
+        color *= mix(1.0, 0.76 + 0.16 * (1.0 - crimsonEdge), uCrimsonSense * 0.55);
+        color.r += crimsonEdge * (0.065 + 0.055 * heartPulse);
+        color.b += crimsonEdge * 0.018;
+      }
 
-      // High-priority stealth kill slow-mo old film grain, scratches & gothic silver-crimson grading
+      // Leve granulação de filme contínua (24fps) para reforçar atmosfera analógica PS2
+      float grainTick = floor(uTime * 24.0);
+      vec2 ps2Pixel = floor(snappedUv * ps2Grid);
+      float fineGrain = (filmHash(ps2Pixel * 0.85 + grainTick * 13.7) - 0.5);
+      float grainAmount = mix(0.028, 0.044, uShadowDepth);
+      color = clamp(color + fineGrain * grainAmount * (0.55 + 0.45 * smoothstep(0.0, 0.35, baseLuma)), 0.0, 1.0);
+
+      // Finalização cinematográfica em câmera lenta (stealth kill)
       if (uKillCam > 0.005) {
         float luma = dot(color, vec3(0.299, 0.587, 0.114));
         float redDominance = clamp((color.r - max(color.g, color.b)) * 2.6, 0.0, 1.0);
@@ -108,11 +144,9 @@ export const ShadowImmersionShader = {
         vec3 graded = mix(agedSepia, crimsonPop, redDominance * 0.82);
         graded = max(vec3(0.0), (graded - 0.12) * 1.26 + 0.12);
 
-        // Coarse animated silver-halide film grain + subtle vertical projector scratches + gate flicker
-        float frameTick = floor(uTime * 24.0);
-        float grain = (filmHash(floor(gl_FragCoord.xy * 0.65) + frameTick * 17.3) - 0.5) * 0.16;
-        float scratchLine = step(0.994, filmHash(vec2(floor(vUv.x * 260.0), frameTick * 0.7)));
-        float scratchMask = smoothstep(0.15, 0.85, filmHash(vec2(vUv.y * 4.0, frameTick)));
+        float grain = (filmHash(floor(gl_FragCoord.xy * 0.65) + grainTick * 17.3) - 0.5) * 0.16;
+        float scratchLine = step(0.994, filmHash(vec2(floor(vUv.x * 260.0), grainTick * 0.7)));
+        float scratchMask = smoothstep(0.15, 0.85, filmHash(vec2(vUv.y * 4.0, grainTick)));
         float flicker = 0.95 + 0.05 * sin(uTime * 37.0);
 
         graded = (graded + grain - scratchLine * scratchMask * 0.12) * flicker;
@@ -122,20 +156,19 @@ export const ShadowImmersionShader = {
         color = mix(color, clamp(graded, 0.0, 1.0), uKillCam);
       }
 
-      // Creeping deep-shadow peripheral vignette
-      float vignette = 1.0 - smoothstep(0.30, 0.78, dist) * (0.48 * uShadowDepth);
+      // Vinheta periférica suave + intensificação em sombras profundas
+      float vignette = 1.0 - smoothstep(0.32, 0.80, dist) * (0.14 + 0.44 * uShadowDepth);
       color *= vignette;
 
-      // PS2 Emotion Engine / GS 16-bit soft shadow-weighted ordered dither & CRT interlace scanline
+      // Dithering ordenado 4x4 de 16-bit (PS2 GS) e scanlines discretas nas bordas
       float lum = dot(color, vec3(0.299, 0.587, 0.114));
       float shadowMask = smoothstep(0.50, 0.03, lum);
-      vec2 ps2Pixel = floor(vUv * ps2Grid);
-      float ditherAmt = mix(0.35, 1.25, shadowMask);
-      float dither = ((bayer4x4(ps2Pixel) - 0.5) / 22.0) * ditherAmt;
+      float ditherAmt = mix(0.45, 1.32, shadowMask);
+      float dither = ((bayer4x4(ps2Pixel) - 0.5) / 21.0) * ditherAmt;
       color = clamp(floor((color + dither) * 31.0 + 0.5) / 31.0, 0.0, 1.0);
-      // Softened CRT scanline texture restricted subtly to screen-edge vignette (clean center viewport)
-      float edgeGridMask = smoothstep(0.34, 0.82, dist);
-      float scan = mix(1.0, 0.972 + 0.028 * sin(ps2Pixel.y * 3.14159), edgeGridMask);
+
+      float edgeGridMask = smoothstep(0.32, 0.82, dist);
+      float scan = mix(1.0, 0.968 + 0.032 * sin(ps2Pixel.y * 3.14159), edgeGridMask);
       color *= scan;
 
       gl_FragColor = vec4(color, centerSample.a);
@@ -163,20 +196,18 @@ export function createShadowComposer(
   const renderPass = new RenderPass(scene, camera);
   composer.addPass(renderPass);
 
-  // Subtle selective bloom affecting only bright HDR emissive sources (lamps, windows, blood/magic)
+  // Bloom seletivo sutil apenas para fontes emissivas HDR (lampiões, vitrines, sangue/magia)
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(Math.max(256, size.x), Math.max(256, size.y)),
-    0.42, // subtle strength
-    0.36, // tight radius
-    0.92, // high threshold so non-emissive stone/cobbles stay crisp
+    0.40,
+    0.36,
+    0.92,
   );
   composer.addPass(bloomPass);
 
+  const ps2Res = computePs2Resolution(size.x, size.y);
   const shadowPass = new ShaderPass(ShadowImmersionShader);
-  shadowPass.uniforms.uResolution.value.set(
-    Math.max(360, Math.round(size.x * 0.5)),
-    Math.max(240, Math.round(size.y * 0.5)),
-  );
+  shadowPass.uniforms.uResolution.value.set(ps2Res.w, ps2Res.h);
   composer.addPass(shadowPass);
 
   const outputPass = new OutputPass();
